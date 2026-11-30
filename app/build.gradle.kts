@@ -55,8 +55,9 @@ android {
         applicationId = "com.opendash.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.3.1"
+        // CI (release.yml) injects these per run; the literals are only local-build defaults.
+        versionCode = providers.gradleProperty("OPENDASH_VERSION_CODE").orNull?.toInt() ?: 21
+        versionName = providers.gradleProperty("OPENDASH_VERSION_NAME").orNull ?: "1.3.5"
 
         buildConfigField(
             "String",

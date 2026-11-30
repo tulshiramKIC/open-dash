@@ -1,15 +1,20 @@
 name: Build & Release APK
 
-# Push a tag like `v1.4.0` → builds signed release APKs and publishes a GitHub Release.
-# Or run manually from the Actions tab and give it a tag name.
+# Two ways to release:
+#  • Actions tab → "Build & Release APK" → Run workflow: auto-bumps the latest vX.Y.Z tag
+#    (patch by default) and creates the new tag + release.
+#  • Push a tag yourself (e.g. `v1.4.0`): that exact version is used.
+# versionCode is 100 + the workflow run number, so every build installs as an update.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to create (e.g. v1.4.0)"
-        required: true
+      bump:
+        description: "Which part of the version to raise"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
@@ -21,10 +26,34 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need tags to compute the next version
+
+      - name: Compute version
+        env:
+          BUMP: ${{ github.event.inputs.bump }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            LAST=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            LAST=${LAST:-v0.0.0}
+            IFS=. read -r MA MI PA <<< "${LAST#v}"
+            case "$BUMP" in
+              major) MA=$((MA+1)); MI=0; PA=0 ;;
+              minor) MI=$((MI+1)); PA=0 ;;
+              *)     PA=$((PA+1)) ;;
+            esac
+            TAG="v$MA.$MI.$PA"
+            echo "Bumping $LAST → $TAG ($BUMP)"
+          fi
+          CODE=$((100 + GITHUB_RUN_NUMBER))
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_OPENDASH_VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_OPENDASH_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "### OpenDash $TAG (versionCode $CODE)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-java@v4
         with:
