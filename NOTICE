@@ -31,3 +31,13 @@ Royal Enfield, Eicher Motors, or any related entity.
 
 No Royal Enfield source code, proprietary assets, private API keys,
 certificates, logos, or confidential material should be included in this repository.
+
+Third-party design assets:
+
+Phosphor Icons (Light weight), path data embedded in OpenDashIcons.kt
+https://github.com/phosphor-icons/core
+Licensed under the MIT License.
+
+Instrument Sans font (app/src/main/res/font/instrument_sans_*.ttf)
+https://github.com/Instrument/instrument-sans
+Licensed under the SIL Open Font License, Version 1.1 (docs/licenses/InstrumentSans-OFL.txt).

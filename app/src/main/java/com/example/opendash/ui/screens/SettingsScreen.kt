@@ -263,11 +263,7 @@ fun SettingsScreen(
                         ThemeMode.entries.forEach { m ->
                             val active = themeMode == m
                             Text(
-                                when (m) {
-                                    ThemeMode.SYSTEM -> "Auto"
-                                    ThemeMode.LIGHT -> "Light"
-                                    ThemeMode.DARK -> "Dark"
-                                },
+                                m.short,
                                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 12.sp,

@@ -32,3 +32,6 @@ app/google-services.json
 *.keystore
 *.log
 captures/
+
+# Local UI screenshots taken over ADB
+.ui-captures/

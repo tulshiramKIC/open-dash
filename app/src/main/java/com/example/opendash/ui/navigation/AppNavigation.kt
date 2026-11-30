@@ -26,6 +26,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -346,14 +348,12 @@ fun AppNavigation(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .height(110.dp)
+                    .height(140.dp)
                     .background(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
-                                MaterialTheme.colorScheme.background
-                            )
+                            0f to Color.Transparent,
+                            0.45f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                            1f to MaterialTheme.colorScheme.background,
                         )
                     )
             )
@@ -365,7 +365,7 @@ fun AppNavigation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .padding(bottom = 12.dp)
             )
         }
     }
@@ -388,6 +388,10 @@ private fun navOrderIndex(route: String?): Int = when (route) {
     else -> 0
 }
 
+/**
+ * Floating ink pill with circular buttons; the active tab is a lime circle.
+ * Same look in light and dark themes.
+ */
 @Composable
 private fun OpenDashBottomNav(
     currentRoute: String?,
@@ -397,32 +401,30 @@ private fun OpenDashBottomNav(
 ) {
     Row(
         modifier = modifier
-            .fillMaxWidth()
-            .height(60.dp)
             .clip(CircleShape)
-            .background(Bg1.copy(alpha = 0.85f))
-            .border(1.dp, Line2.copy(alpha = 0.5f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(InkCard)
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         activeTabs.forEach { tab ->
             val active = currentRoute == tab.screen.route
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+            val bg by androidx.compose.animation.animateColorAsState(
+                if (active) Lime else InkCardHi, tween(220), label = "dockBg",
+            )
+            val fg by androidx.compose.animation.animateColorAsState(
+                if (active) Ink else OnInk, tween(220), label = "dockFg",
+            )
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
+                    .size(50.dp)
                     .clip(CircleShape)
-                    .background(if (active) GoldTint.copy(alpha = 0.9f) else Color.Transparent)
-                    .clickable { onNavSelect(tab.screen) },
+                    .background(bg)
+                    .clickable { onNavSelect(tab.screen) }
+                    .semantics { contentDescription = tab.label },
             ) {
-                Icon(
-                    tab.icon,
-                    contentDescription = tab.label,
-                    tint = if (active) GoldBright else TextLo,
-                    modifier = Modifier.size(24.dp),
-                )
+                Icon(tab.icon, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
             }
         }
     }
