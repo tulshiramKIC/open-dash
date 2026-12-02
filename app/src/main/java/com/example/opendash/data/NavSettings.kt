@@ -15,6 +15,13 @@ object NavSettings {
     private const val KEY_LIVE_TRAFFIC = "live_traffic"
     private const val KEY_CUSTOM_TRAILS = "custom_trails_enabled"
     private const val KEY_BIKE_MARKER = "bike_marker"
+    private const val KEY_MUSIC_ALWAYS = "music_always_on"
+    private const val KEY_DASH_TURN_CIRCLE = "dash_turn_circle"
+    private const val KEY_ROAD_NAME_ON_DASH = "road_name_on_dash"
+    private const val KEY_GOOGLE_MAPS = "google_map_images"
+    private const val KEY_MAP_MODE = "map_mode"
+    private const val KEY_DASH_MAPLIBRE = "dash_maplibre"
+    private const val KEY_RIDERS_ON_DASH = "riders_on_dash"
 
     private val _liveTraffic = MutableStateFlow(false)
     val liveTraffic = _liveTraffic.asStateFlow()
@@ -26,11 +33,113 @@ object NavSettings {
     private val _bikeMarker = MutableStateFlow(false)
     val bikeMarker = _bikeMarker.asStateFlow()
 
+    // Now-playing banner on the dash: true = always shown while music plays,
+    // false = flash for 6 s on track change / joystick skip.
+    private val _musicAlwaysOn = MutableStateFlow(true)
+    val musicAlwaysOn = _musicAlwaysOn.asStateFlow()
+
+    // Turn-by-turn in the dash's own circle (big, like the RE app) instead of nothing.
+    private val _dashTurnCircle = MutableStateFlow(true)
+    val dashTurnCircle = _dashTurnCircle.asStateFlow()
+
+    // While navigating, the dash's gold band shows the road name + km (true) or the dash's own
+    // music widget (false). The dash can't show both: its music widget takes over the band.
+    private val _roadNameOnDash = MutableStateFlow(true)
+    val roadNameOnDash = _roadNameOnDash.asStateFlow()
+
+    // Google Maps' own map pictures (unofficial) for the dash and, when online, the app maps.
+    private val _googleMaps = MutableStateFlow(true)
+    val googleMaps = _googleMaps.asStateFlow()
+
+    /** App map look: 0 = Auto (night between sunset and sunrise), 1 = Day, 2 = Night. */
+    private val _mapMode = MutableStateFlow(0)
+    val mapMode = _mapMode.asStateFlow()
+
+    /** Dash video drawn by MapLibre off-screen (beta) instead of map pictures. Next connect. */
+    private val _dashMapLibre = MutableStateFlow(false)
+    val dashMapLibre = _dashMapLibre.asStateFlow()
+    fun setDashMapLibre(context: Context, on: Boolean) {
+        _dashMapLibre.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DASH_MAPLIBRE, on).apply()
+    }
+
+    /** Show group-ride riders (pins + edge badges) on the dash video. */
+    private val _ridersOnDash = MutableStateFlow(true)
+    val ridersOnDash = _ridersOnDash.asStateFlow()
+    fun setRidersOnDash(context: Context, on: Boolean) {
+        _ridersOnDash.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RIDERS_ON_DASH, on).apply()
+    }
+
+    fun setMapMode(context: Context, mode: Int) {
+        _mapMode.value = mode
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_MAP_MODE, mode).apply()
+    }
+
+    /** Google's own night styling for its map tiles (apistyle = "Night" theme: navy land,
+     *  grey-blue roads, teal parks, light labels). Appended to the tile URL at night. */
+    const val GOOGLE_NIGHT_APISTYLE = "s.e%3Ag%7Cp.c%3A%23ff242f3e%2Cs.e%3Al.t.f%7Cp.c%3A%23ff8f9bb0%2Cs.e%3Al.t.s%7Cp.c%3A%23ff242f3e%2Cs.t%3A21%7Cs.e%3Al.t.f%7Cp.c%3A%23ffd59563%2Cs.t%3A2%7Cs.e%3Al.t.f%7Cp.c%3A%23ffd59563%2Cs.t%3A40%7Cs.e%3Ag%7Cp.c%3A%23ff263c3f%2Cs.t%3A40%7Cs.e%3Al.t.f%7Cp.c%3A%23ff6b9a76%2Cs.t%3A3%7Cs.e%3Ag%7Cp.c%3A%23ff38414e%2Cs.t%3A3%7Cs.e%3Ag.s%7Cp.c%3A%23ff212a37%2Cs.t%3A3%7Cs.e%3Al.t.f%7Cp.c%3A%23ff9ca5b3%2Cs.t%3A49%7Cs.e%3Ag%7Cp.c%3A%23ff746855%2Cs.t%3A49%7Cs.e%3Ag.s%7Cp.c%3A%23ff1f2835%2Cs.t%3A49%7Cs.e%3Al.t.f%7Cp.c%3A%23fff3d19c%2Cs.t%3A4%7Cs.e%3Ag%7Cp.c%3A%23ff2f3948%2Cs.t%3A6%7Cs.e%3Ag%7Cp.c%3A%23ff17263c%2Cs.t%3A6%7Cs.e%3Al.t.f%7Cp.c%3A%23ff515c6d%2Cs.t%3A6%7Cs.e%3Al.t.s%7Cp.c%3A%23ff17263c"
+
+    /** Sun below the horizon at this place right now (NOAA approximation; ±few min). */
+    fun isNight(lat: Double?, lng: Double?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lat == null || lng == null) {
+            val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            return h >= 19 || h < 6
+        }
+        val day = nowMs / 86_400_000.0 + 2440587.5 - 2451545.0          // days since J2000
+        val n = kotlin.math.floor(day - lng / 360.0 + 0.5)
+        val jStar = n + 0.0009 - lng / 360.0
+        val m = Math.toRadians((357.5291 + 0.98560028 * jStar) % 360)
+        val c = 1.9148 * kotlin.math.sin(m) + 0.02 * kotlin.math.sin(2 * m) + 0.0003 * kotlin.math.sin(3 * m)
+        val lambda = Math.toRadians((Math.toDegrees(m) + c + 180 + 102.9372) % 360)
+        val jTransit = 2451545.0 + jStar + 0.0053 * kotlin.math.sin(m) - 0.0069 * kotlin.math.sin(2 * lambda)
+        val decl = kotlin.math.asin(kotlin.math.sin(lambda) * kotlin.math.sin(Math.toRadians(23.44)))
+        val phi = Math.toRadians(lat)
+        val cosH = (kotlin.math.sin(Math.toRadians(-0.83)) - kotlin.math.sin(phi) * kotlin.math.sin(decl)) /
+            (kotlin.math.cos(phi) * kotlin.math.cos(decl))
+        if (cosH > 1) return true; if (cosH < -1) return false        // polar night / day
+        val h = Math.toDegrees(kotlin.math.acos(cosH)) / 360.0
+        val nowJ = nowMs / 86_400_000.0 + 2440587.5
+        return nowJ < jTransit - h || nowJ > jTransit + h
+    }
+
+    fun setGoogleMaps(context: Context, on: Boolean) {
+        _googleMaps.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_GOOGLE_MAPS, on).apply()
+    }
+
+    fun setRoadNameOnDash(context: Context, on: Boolean) {
+        _roadNameOnDash.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ROAD_NAME_ON_DASH, on).apply()
+    }
+
+    fun setDashTurnCircle(context: Context, on: Boolean) {
+        _dashTurnCircle.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DASH_TURN_CIRCLE, on).apply()
+    }
+
+    fun setMusicAlwaysOn(context: Context, on: Boolean) {
+        _musicAlwaysOn.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MUSIC_ALWAYS, on).apply()
+    }
+
     fun init(context: Context) {
+        com.example.opendash.dash.nav.OfflineRouter.init(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _liveTraffic.value = prefs.getBoolean(KEY_LIVE_TRAFFIC, false)
         _customTrailsEnabled.value = prefs.getBoolean(KEY_CUSTOM_TRAILS, true)
         _bikeMarker.value = prefs.getBoolean(KEY_BIKE_MARKER, false)
+        _musicAlwaysOn.value = prefs.getBoolean(KEY_MUSIC_ALWAYS, true)
+        _dashTurnCircle.value = prefs.getBoolean(KEY_DASH_TURN_CIRCLE, true)
+        _roadNameOnDash.value = prefs.getBoolean(KEY_ROAD_NAME_ON_DASH, true)
+        _googleMaps.value = prefs.getBoolean(KEY_GOOGLE_MAPS, true)
+        _mapMode.value = prefs.getInt(KEY_MAP_MODE, 0)
+        _dashMapLibre.value = prefs.getBoolean(KEY_DASH_MAPLIBRE, false)
+        _ridersOnDash.value = prefs.getBoolean(KEY_RIDERS_ON_DASH, true)
     }
 
     fun setLiveTraffic(context: Context, on: Boolean) {

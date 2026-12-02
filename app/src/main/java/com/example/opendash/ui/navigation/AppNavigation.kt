@@ -126,6 +126,16 @@ fun AppNavigation(
         }
     }
 
+    /** Cross-tab jump (Trails <-> Navigate). Swaps the tab instead of stacking one screen on
+     *  another and saves nothing, so a tab never comes back with a stale screen on top
+     *  (e.g. Record trail reappearing when you reopen Trails). */
+    fun jumpTo(screen: Screen) {
+        navController.navigate(screen.route) {
+            popUpTo(Screen.Home.route)
+            launchSingleTop = true
+        }
+    }
+
     fun navigateTopLevel(screen: Screen) {
         if (screen.route == Screen.Home.route) {
             navigateHome()
@@ -167,22 +177,11 @@ fun AppNavigation(
             NavHost(
                 navController = navController,
                 startDestination = Screen.Home.route,
-                enterTransition = {
-                    val direction = transitionDirection(initialState.destination.route, targetState.destination.route)
-                    slideInHorizontally(tween(350)) { width -> width * direction } + fadeIn(tween(350))
-                },
-                exitTransition = {
-                    val direction = transitionDirection(initialState.destination.route, targetState.destination.route)
-                    slideOutHorizontally(tween(200)) { width -> -(width / 4) * direction } + fadeOut(tween(200))
-                },
-                popEnterTransition = {
-                    val direction = transitionDirection(targetState.destination.route, initialState.destination.route)
-                    slideInHorizontally(tween(350)) { width -> -(width / 4) * direction } + fadeIn(tween(350))
-                },
-                popExitTransition = {
-                    val direction = transitionDirection(targetState.destination.route, initialState.destination.route)
-                    slideOutHorizontally(tween(200)) { width -> width * direction } + fadeOut(tween(200))
-                },
+                // Tabs swap with a quick crossfade — a full-width slide made switching feel laggy.
+                enterTransition = { fadeIn(tween(150)) },
+                exitTransition = { fadeOut(tween(100)) },
+                popEnterTransition = { fadeIn(tween(150)) },
+                popExitTransition = { fadeOut(tween(100)) },
             ) {
                 composable(Screen.Home.route) {
                     HomeScreen(
@@ -194,9 +193,24 @@ fun AppNavigation(
                                 "rides" -> navController.navigate(Screen.Rides.route)
                                 "garage" -> navController.navigate(Screen.Garage.route)
                                 "settings" -> navController.navigate(Screen.Settings.route)
+                                "expenses" -> navigateTopLevel(Screen.Expenses)
+                                "record" -> {
+                                    // Trails owns the "end navigation first?" dialog.
+                                    if (routeState.navigating && customTrailsEnabled) {
+                                        navigateTopLevel(Screen.Trails)
+                                    } else if (!routeState.navigating) {
+                                        routeViewModel.prepareRecordingRoute()
+                                        navController.navigate(Screen.Route.route) { launchSingleTop = true }
+                                    }
+                                }
                             }
                         },
+                        onStopNavigation = {
+                            routeViewModel.clear()
+                            dashViewModel.exitNavigation()
+                        },
                         routeViewModel = routeViewModel,
+                        dashViewModel = dashViewModel,
                     )
                 }
 
@@ -208,49 +222,19 @@ fun AppNavigation(
                     var showRecordingConflictDialog by remember { mutableStateOf(false) }
 
                     if (showRecordingConflictDialog) {
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { showRecordingConflictDialog = false },
-                            containerColor = com.example.opendash.ui.theme.Bg1,
-                            icon = {
-                                androidx.compose.material3.Icon(
-                                    com.example.opendash.ui.OpenDashIcons.Target,
-                                    null,
-                                    tint = com.example.opendash.ui.theme.Warn,
-                                    modifier = androidx.compose.ui.Modifier.size(28.dp)
-                                )
+                        com.example.opendash.ui.screens.ConfirmSheet(
+                            title = "End navigation?",
+                            body = "Recording a trail ends the navigation that's running now.",
+                            confirm = "End & record",
+                            danger = true,
+                            onConfirm = {
+                                showRecordingConflictDialog = false
+                                routeViewModel.clear()
+                                dashViewModel.exitNavigation()
+                                routeViewModel.prepareRecordingRoute()
+                                jumpTo(Screen.Route)
                             },
-                            title = {
-                                androidx.compose.material3.Text(
-                                    "Navigation active",
-                                    color = com.example.opendash.ui.theme.TextHi,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = com.example.opendash.ui.theme.GeistFamily
-                                )
-                            },
-                            text = {
-                                androidx.compose.material3.Text(
-                                    "Recording a trail will end your active navigation. Do you want to continue?",
-                                    color = com.example.opendash.ui.theme.TextLo,
-                                    fontFamily = com.example.opendash.ui.theme.GeistFamily,
-                                    fontSize = 14.sp
-                                )
-                            },
-                            confirmButton = {
-                                androidx.compose.material3.TextButton(onClick = {
-                                    showRecordingConflictDialog = false
-                                    routeViewModel.clear()
-                                    dashViewModel.exitNavigation()
-                                    routeViewModel.prepareRecordingRoute()
-                                    navController.navigate(Screen.Route.route) { launchSingleTop = true }
-                                }) {
-                                    androidx.compose.material3.Text("End & Record", color = com.example.opendash.ui.theme.Warn, fontFamily = com.example.opendash.ui.theme.GeistFamily, fontWeight = FontWeight.Bold)
-                                }
-                            },
-                            dismissButton = {
-                                androidx.compose.material3.TextButton(onClick = { showRecordingConflictDialog = false }) {
-                                    androidx.compose.material3.Text("Cancel", color = com.example.opendash.ui.theme.TextLo, fontFamily = com.example.opendash.ui.theme.GeistFamily)
-                                }
-                            }
+                            onDismiss = { showRecordingConflictDialog = false },
                         )
                     }
 
@@ -258,14 +242,14 @@ fun AppNavigation(
                     TrailsScreen(
                         routeViewModel = routeViewModel,
                         onNavigateToRoute = {
-                            navController.navigate(Screen.Route.route) { launchSingleTop = true }
+                            jumpTo(Screen.Route)
                         },
                         onStartRecording = {
                             if (routeState.navigating) {
                                 showRecordingConflictDialog = true
                             } else {
                                 routeViewModel.prepareRecordingRoute()
-                                navController.navigate(Screen.Route.route) { launchSingleTop = true }
+                                jumpTo(Screen.Route)
                             }
                         },
                         isActiveNavigation = routeState.navigating,
@@ -281,10 +265,7 @@ fun AppNavigation(
                         routeViewModel = routeViewModel,
                         onBack = { navigateHome() },
                         onNavigateToTrails = {
-                            navController.navigate(Screen.Trails.route) {
-                                launchSingleTop = true
-                                popUpTo(Screen.Home.route) { saveState = true }
-                            }
+                            jumpTo(Screen.Trails)
                         },
                         onSentToDash = { destName ->
                             dashViewModel.setDestination(

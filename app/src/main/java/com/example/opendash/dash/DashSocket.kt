@@ -50,14 +50,14 @@ class DashSocket(private val network: android.net.Network? = null) : AutoCloseab
             tx = DatagramSocket(null).also {
                 it.reuseAddress = true
                 it.broadcast = true
+                network?.bindSocket(it)   // pin to the dash Wi-Fi BEFORE bind() (dash-nav order)
                 it.bind(InetSocketAddress(CTRL_PORT))
-                network?.bindSocket(it)
             }
             rx = DatagramSocket(null).also {
                 it.reuseAddress = true
                 it.soTimeout = RECV_TIMEOUT_MS
+                network?.bindSocket(it)   // pin to the dash Wi-Fi BEFORE bind() (dash-nav order)
                 it.bind(InetSocketAddress(RX_PORT))
-                network?.bindSocket(it)
             }
             rtp = DatagramSocket().also { network?.bindSocket(it) }
             DebugLog.i(TAG) { "Sockets open — TX :$CTRL_PORT→$BROADCAST:$CTRL_PORT (broadcast), RX :$RX_PORT, RTP→$DASH_IP:$RTP_PORT" }

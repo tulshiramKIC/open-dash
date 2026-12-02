@@ -37,10 +37,11 @@ class DashKeepAliveService : Service() {
         private const val NOTIF_ID     = 4701
         const val ACTION_START = "com.example.opendash.DASH_START"
         const val ACTION_STOP  = "com.example.opendash.DASH_STOP"
+        /** Broadcast from the notification's Stop button; the view-model disconnects. */
+        const val ACTION_USER_STOP = "com.example.opendash.DASH_USER_STOP"
 
         // The service is shared by every feature that must survive screen-off. Each
-        // holds it with its own reason; it stops only when the last reason is gone
-        // (previously trail-recording's stop() would kill the dash stream's locks).
+        // holds it with its own reason; it stops only when the last reason is gone.
         const val REASON_DASH  = "dash"
         const val REASON_TRAIL = "trail"
         const val REASON_RIDE  = "ride"
@@ -68,13 +69,29 @@ class DashKeepAliveService : Service() {
             }
         }
 
+        /** Whole notification painted ink (colourised foreground-service notification). Android 12+
+         *  always frames custom layouts, so this is the closest to "fully custom". */
+        internal fun buildCard(ctx: Context): Notification {
+            val open = PendingIntent.getActivity(ctx, 0,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+            val (t, x) = notificationContent()
+            val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(ctx, CHANNEL_ID)
+                    else @Suppress("DEPRECATION") Notification.Builder(ctx)
+            b.setSmallIcon(R.drawable.ic_stat_dash)
+                .setColor(0xFF111114.toInt()).setColorized(true)
+                .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+                .setContentIntent(open)
+                .setContentTitle(t).setContentText(x)
+            return b.build()
+        }
+
         internal fun notificationContent(): Pair<String, String> = when {
             REASON_DASH in reasons ->
-                "OpenDash — streaming to dash" to "Map is live on the Tripper. Screen can stay off."
+                "Streaming to dash" to "Screen can stay off"
             REASON_TRAIL in reasons ->
-                "OpenDash — recording trail" to "GPS trail recording is running."
+                "Recording trail" to "GPS trail recording is running"
             else ->
-                "OpenDash — group ride" to "Sharing your live location with the ride."
+                "Group ride" to "Sharing your live location"
         }
     }
 
@@ -162,25 +179,5 @@ class DashKeepAliveService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            Notification.Builder(this, CHANNEL_ID)
-        else
-            @Suppress("DEPRECATION") Notification.Builder(this)
-
-        val (title, text) = notificationContent()
-        return builder
-            .setContentTitle(title)
-            .setContentText(text)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .setContentIntent(open)
-            .build()
-    }
+    private fun buildNotification(): Notification = buildCard(this)
 }

@@ -27,6 +27,9 @@ class DashSession(private val scope: CoroutineScope) {
         private const val PROJ_HB_MS     = 250L   // 4 Hz
         private const val ROUTE_CARD_MS  = 1_000L // 1 Hz keep-alive
         private const val HOSTNAME       = "OpenDash"
+        private const val BURST_RESEND_MS = 3_000L  // re-ask a still-booting dash (dash-nav)
+        private const val WATCHDOG_MS     = 6_000L  // no RX this long after the first ack → link dead
+        private const val MEDIA_REFRESH_MS = 5_000L
     }
 
     private val _state = MutableStateFlow(DashState.IDLE)
@@ -53,12 +56,30 @@ class DashSession(private val scope: CoroutineScope) {
     @Volatile private var mediaTitle: String? = null
     @Volatile private var mediaAlbum = ""
     @Volatile private var mediaArtist = ""
+    @Volatile private var mediaPlaying = false
     @Volatile private var callerName: String? = null
 
-    fun updateNowPlaying(title: String?, album: String, artist: String) {
+    // Link health (dash-nav parity): RX watchdog + frame-ack counter for adaptive fps.
+    @Volatile private var keyReceived = false
+    @Volatile private var lastRxMs = 0L
+    @Volatile private var firstAckMs = 0L
+    private val acks = java.util.concurrent.atomic.AtomicLong(0)
+    /** Frame-decoded acks (09 06 + 09 04) received this session; the frame-rate controller diffs it. */
+    val ackCount: Long get() = acks.get()
+
+    /** Draw the dash's own turn circle too? Off by default: the turn is drawn in our video,
+     *  and dash-nav found the native glyph duplicates/goes stale. */
+    @Volatile var dashTurnCircle = false
+
+    /** While navigating, keep the gold band for the road name (true) instead of the dash's
+     *  music widget, which would take it over (false). */
+    @Volatile var roadNameOnDash = true
+
+    fun updateNowPlaying(title: String?, album: String, artist: String, playing: Boolean = true) {
         mediaTitle = title?.takeIf { it.isNotBlank() }
         mediaAlbum = album
         mediaArtist = artist
+        mediaPlaying = playing
     }
 
     fun updateCall(caller: String?) {
@@ -96,16 +117,20 @@ class DashSession(private val scope: CoroutineScope) {
      * real guidance is running — the card repeats at 1 Hz and would stomp the
      * activeNavPacket numbers every second.
      */
-    private fun liveRouteCard(projectionOn: Boolean): ByteArray =
-        if (navActive) DashCommands.routeCard(
+    private fun liveRouteCard(projectionOn: Boolean): ByteArray = when {
+        // Idle (wallpaper / free roam): the card is still required — the dash drops
+        // projection without it — but blank: no title, no glyph, 0 km.
+        !navChromeEnabled -> DashCommands.routeCard("", projectionOn, maneuver = DashCommands.GLYPH_NONE, totalDist = 0)
+        navActive -> DashCommands.routeCard(
             destinationName, projectionOn,
-            maneuver = navManeuver,
+            maneuver = if (dashTurnCircle) navManeuver else DashCommands.GLYPH_NONE,
             primaryUnit = navPrimaryUnit,
             totalDist = navTotalDist,
             totalUnit = navTotalUnit,
             etaHHMM = navEta,
         )
-        else DashCommands.routeCard(destinationName, projectionOn)
+        else -> DashCommands.routeCard(destinationName, projectionOn, maneuver = DashCommands.GLYPH_NONE)
+    }
 
     // ── Public API ────────────────────────────────────────────────────────
 
@@ -145,20 +170,9 @@ class DashSession(private val scope: CoroutineScope) {
         destinationName = name.ifBlank { "OpenDash" }
         navActive = false   // new destination — old figures are stale until the next updateNavInfo
         navChromeEnabled = destinationName != "OpenDash"
-        if (navChromeEnabled && (_state.value == DashState.READY || _state.value == DashState.STREAMING)) {
-            scope.launch(Dispatchers.IO) {
-                socket?.send(liveRouteCard(projectionOn = true))
-            }
-        } else if (_state.value == DashState.READY || _state.value == DashState.STREAMING) {
-            scope.launch(Dispatchers.IO) {
-                socket?.send(DashCommands.projectionStop())
-                delay(40)
-                socket?.send(DashCommands.projectionOff())
-                delay(40)
-                socket?.send(DashCommands.projectionFrame())
-                delay(40)
-                socket?.send(DashCommands.projectionOn())
-            }
+        // Nav and idle both just swap the card (dash-nav never toggles projection off/on).
+        if (_state.value == DashState.READY || _state.value == DashState.STREAMING) {
+            scope.launch(Dispatchers.IO) { socket?.send(liveRouteCard(projectionOn = true)) }
         }
     }
 
@@ -195,30 +209,41 @@ class DashSession(private val scope: CoroutineScope) {
             auth = DashAuth(ssid)
             authConfirmed = false
             authRetries = 0
+            keyReceived = false
+            lastRxMs = 0L; firstAckMs = 0L; acks.set(0)
+            mediaSentKey = null; mediaSentAt = 0L
 
             // RX loop MUST be running before the burst (early pubkey + no ICMP).
             launchReceiveLoop(sock)
-            // 1 Hz status heartbeat throughout the session.
-            launchStatusHeartbeat(sock)
 
             _state.value = DashState.AUTHENTICATING
             DebugLog.i(TAG) { "Sending initial burst…" }
-            for (pkt in DashCommands.initialBurst(HOSTNAME)) {
-                sock.send(pkt)
-                delay(BURST_PAUSE)
-            }
+            suspend fun burst() { for (pkt in DashCommands.initialBurst(HOSTNAME)) { sock.send(pkt); delay(BURST_PAUSE) } }
+            burst()
 
             DebugLog.i(TAG) { "Waiting up to ${AUTH_TIMEOUT}ms for auth (07 01 01)…" }
             val deadline = System.currentTimeMillis() + AUTH_TIMEOUT
-            while (!authConfirmed && System.currentTimeMillis() < deadline) delay(100)
+            var lastBurst = System.currentTimeMillis()
+            while (!authConfirmed && System.currentTimeMillis() < deadline) {
+                delay(100)
+                // A dash that's still booting (ignition just on) ignores early packets: ask again.
+                if (!keyReceived && System.currentTimeMillis() - lastBurst > BURST_RESEND_MS) {
+                    DebugLog.i(TAG) { "No key yet — resending start burst" }
+                    burst(); lastBurst = System.currentTimeMillis()
+                }
+            }
 
             if (!authConfirmed) {
-                fail("Auth timed out — no 07 01 01 from dash. Check SSID matches '$ssid'.")
+                fail(if (lastRxMs == 0L) "No answer from the dash (is the bike on?)"
+                     else "Auth timed out — no 07 01 01 from dash. Check SSID matches '$ssid'.")
                 return
             }
             DebugLog.i(TAG) { "Authenticated ✓" }
+            // Status heartbeat + clock only once authenticated (dash-nav order).
+            launchStatusHeartbeat(sock)
 
-            if (navChromeEnabled) enterNavMode(sock) else enterIdleProjectionMode(sock)
+            // Always the full nav entry — VDash/real dash only enable projection after it.
+            enterNavMode(sock)
             _state.value = DashState.READY
             DebugLog.i(TAG) { "READY ✓" }
 
@@ -238,24 +263,14 @@ class DashSession(private val scope: CoroutineScope) {
         sock.send(DashCommands.emptyLists()); delay(40)
 
         repeat(4) {
-            sock.send(DashCommands.routeCard(destinationName, projectionOn = false))
+            sock.send(liveRouteCard(projectionOn = false))
             delay(if (it < 1) 100 else 500)
         }
         sock.send(DashCommands.projectionFrame()); delay(60)
         sock.send(DashCommands.navPlaceholder()); delay(10)
         sock.send(DashCommands.navStart()); delay(40)                 // z2, ONCE
-        sock.send(DashCommands.routeCard(destinationName, projectionOn = true))
+        sock.send(liveRouteCard(projectionOn = true))
         DebugLog.i(TAG) { "Nav mode kick sent" }
-    }
-
-    /**
-     * Idle wallpaper mode: open projection without route-card/nav-start chrome.
-     * Active navigation still uses [enterNavMode] unchanged.
-     */
-    private suspend fun enterIdleProjectionMode(sock: DashSocket) {
-        sock.send(DashCommands.projectionFrame()); delay(60)
-        sock.send(DashCommands.projectionOn()); delay(40)
-        DebugLog.i(TAG) { "Idle projection kick sent" }
     }
 
     private fun launchReceiveLoop(sock: DashSocket) {
@@ -278,6 +293,7 @@ class DashSession(private val scope: CoroutineScope) {
     }
 
     private fun dispatchIncoming(pkt: ByteArray, sock: DashSocket) {
+        lastRxMs = System.currentTimeMillis()
         val tlvs = K1GPacket.parseIncoming(pkt)
         // Dump the full raw packet for anything that ISN'T just the per-frame decode
         // acks (09 06 55 / 09 04 55) — those fire ~8×/s and would drown the log. This
@@ -293,6 +309,7 @@ class DashSession(private val scope: CoroutineScope) {
             if (tlv.type == 0x07) {
                 when (val ev = auth?.ingest(tlv)) {
                     is AuthEvent.SendKey -> {
+                        keyReceived = true
                         DebugLog.i(TAG) { "Got RSA pubkey — sending q3c.d" }
                         sock.send(ev.packet)
                     }
@@ -312,6 +329,8 @@ class DashSession(private val scope: CoroutineScope) {
                 tlv.value.firstOrNull()?.toInt() == 0x55
             ) {
                 sock.send(DashCommands.frameDecodedIdr())
+                acks.incrementAndGet()
+                if (firstAckMs == 0L) firstAckMs = System.currentTimeMillis()
                 continue
             }
             // ── 09 04 55: P-frame decoded → q3c.K2 ──
@@ -319,6 +338,7 @@ class DashSession(private val scope: CoroutineScope) {
                 tlv.value.firstOrNull()?.toInt() == 0x55
             ) {
                 sock.send(DashCommands.frameDecodedP())
+                acks.incrementAndGet()
                 continue
             }
             // ── 09 00: button / joystick event → echo ack + notify UI ──
@@ -326,6 +346,8 @@ class DashSession(private val scope: CoroutineScope) {
                 val btn = tlv.value.last()  // 0900 0001 <code>
                 DebugLog.i(TAG) { "JOYSTICK 09 00 → code 0x${(btn.toInt() and 0xFF).toString(16).uppercase()}  full=${tlv.value.toHexFull()}" }
                 sock.send(DashCommands.buttonAck(btn))
+                // Compass button: dash-nav re-asserts projection so the map comes straight back.
+                if (btn == DashCommands.BTN_22) sock.send(DashCommands.projectionFrame())
                 scope.launch(Dispatchers.Main) { onButton?.invoke(btn) }
                 continue
             }
@@ -375,6 +397,12 @@ class DashSession(private val scope: CoroutineScope) {
         projHbJob = scope.launch(Dispatchers.IO) {
             while (isActive && _state.value == DashState.STREAMING) {
                 socket?.send(DashCommands.projectionFrame())
+                // Watchdog: once the dash has acked a frame, silence means the link is dead
+                // even if Wi-Fi still looks up. Fail so the view-model reconnects.
+                if (firstAckMs > 0 && System.currentTimeMillis() - lastRxMs > WATCHDOG_MS) {
+                    fail("The dash stopped answering")
+                    break
+                }
                 delay(PROJ_HB_MS)
             }
         }
@@ -384,7 +412,8 @@ class DashSession(private val scope: CoroutineScope) {
         routeCardJob?.cancel()
         routeCardJob = scope.launch(Dispatchers.IO) {
             while (isActive && _state.value == DashState.STREAMING) {
-                if (navChromeEnabled) socket?.send(liveRouteCard(projectionOn = true))
+                // Always — idle too (blank card). The dash drops projection without it.
+                socket?.send(liveRouteCard(projectionOn = true))
                 delay(ROUTE_CARD_MS)
             }
         }
@@ -394,7 +423,7 @@ class DashSession(private val scope: CoroutineScope) {
         navInfoJob?.cancel()
         navInfoJob = scope.launch(Dispatchers.IO) {
             while (isActive && _state.value == DashState.STREAMING) {
-                if (navChromeEnabled && navActive) {
+                if (dashTurnCircle && navChromeEnabled && navActive) {
                     socket?.send(
                         DashCommands.activeNavPacket(
                             maneuver = navManeuver,
@@ -421,19 +450,39 @@ class DashSession(private val scope: CoroutineScope) {
                     previousCaller != null -> runCatching { socket?.send(DashCommands.callClear()) }
                 }
                 previousCaller = caller
-                mediaTitle?.let { title ->
-                    runCatching {
-                        socket?.send(DashCommands.nowPlaying(title, mediaAlbum, mediaArtist))
-                    }
-                }
+                runCatching { sendMedia() }
                 delay(ROUTE_CARD_MS)
             }
         }
     }
 
+    @Volatile private var mediaSentKey: String? = null
+    @Volatile private var mediaSentAt = 0L
+
+    /** Music widget (dash-nav): on + playing + track on change and every 5 s; off when gone. */
+    private fun sendMedia() {
+        val sock = socket ?: return
+        // While a route is running the gold band must show the road + km, and the dash's
+        // music widget would take it over — so it's only used off-route. (The song still
+        // shows in our own music label in the video.)
+        val title = mediaTitle?.takeIf { !(navChromeEnabled && roadNameOnDash) }
+        if (title == null) {
+            if (mediaSentKey != null) { sock.send(DashCommands.musicActive(false)); mediaSentKey = null }
+            return
+        }
+        val key = "$title\u0000$mediaAlbum\u0000$mediaArtist\u0000$mediaPlaying"
+        val now = System.currentTimeMillis()
+        if (key == mediaSentKey && now - mediaSentAt < MEDIA_REFRESH_MS) return
+        sock.send(DashCommands.musicActive(true))
+        sock.send(DashCommands.musicPlaying(mediaPlaying))
+        sock.send(DashCommands.nowPlaying(title, mediaAlbum, mediaArtist))
+        mediaSentKey = key; mediaSentAt = now
+    }
+
     private fun fail(msg: String) {
         DebugLog.e(TAG, { "ERROR — $msg" })
         rxJob?.cancel(); heartbeatJob?.cancel(); mediaInfoJob?.cancel()
+        projHbJob?.cancel(); routeCardJob?.cancel(); navInfoJob?.cancel()
         socket?.close(); socket = null
         _state.value = DashState.ERROR
         onError?.invoke(msg)

@@ -13,7 +13,7 @@ import com.example.opendash.util.DebugLog
  *  - SEI (type 6) and AUD (type 9): discard
  *  - All other slices (types 1–4): send as-is
  */
-class NalProcessor(private val onNal: (ByteArray, Boolean) -> Unit) {
+class NalProcessor {
     private val START_CODE_4 = byteArrayOf(0, 0, 0, 1)
     private val TAG = "NalProcessor"
 
@@ -21,18 +21,29 @@ class NalProcessor(private val onNal: (ByteArray, Boolean) -> Unit) {
     private var pps: ByteArray? = null
     private var loggedParams = false
     private var idrCount = 0
+    /** Drop video until the first IDR: a decoder that starts on P-frames shows garbage. */
+    private var seenIdr = false
 
-    fun process(annexB: ByteArray) {
+    /** Require a fresh IDR again (call after an encoder rebuild). */
+    fun reset() { seenIdr = false }
+
+    /**
+     * One encoder output buffer = one access unit. Returns its NALs, to be sent with ONE
+     * RTP timestamp and the marker bit on the LAST one only (dash-nav VideoRtp).
+     */
+    fun process(annexB: ByteArray): List<ByteArray> {
+        val out = mutableListOf<ByteArray>()
         for (nal in split(annexB)) {
             if (nal.isEmpty()) continue
             when (val type = nal[0].toInt() and 0x1F) {
                 7    -> sps = normalizeSpsForDash(nal)
                 8    -> pps = nal
-                5    -> emitIdr(nal)
+                5    -> { seenIdr = true; out += bundleIdr(nal) }
                 6, 9 -> Unit // SEI, AUD — discard
-                else -> if (type in 1..4 || type in 10..12) onNal(nal, false)
+                else -> if (seenIdr && (type in 1..4 || type in 10..12)) out += nal
             }
         }
+        return out
     }
 
     /**
@@ -54,7 +65,7 @@ class NalProcessor(private val onNal: (ByteArray, Boolean) -> Unit) {
         return sps
     }
 
-    private fun emitIdr(idr: ByteArray) {
+    private fun bundleIdr(idr: ByteArray): ByteArray {
         val s = sps; val p = pps
         if (!loggedParams && s != null && p != null) {
             loggedParams = true
@@ -67,7 +78,7 @@ class NalProcessor(private val onNal: (ByteArray, Boolean) -> Unit) {
             s + START_CODE_4 + p + START_CODE_4 + idr
         } else idr
         if (++idrCount <= 3) DebugLog.d(TAG) { "emit IDR #$idrCount (${nal.size}B bundled)" }
-        onNal(nal, true)
+        return nal
     }
 
     private fun ByteArray.hex() = joinToString(" ") { "%02X".format(it) }

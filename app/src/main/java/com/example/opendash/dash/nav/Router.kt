@@ -61,12 +61,18 @@ object Router {
         alternatives: Boolean = true,
         mode: TravelMode = currentMode,
     ): List<Route> = withContext(Dispatchers.IO) {
-        if (com.example.opendash.data.ApiKeys.googleMaps.isNotBlank() && stops.isEmpty()) {
-            val google = googleRoutes(from, to, stops, alternatives, mode)
-            if (google.isNotEmpty()) return@withContext google
-            DebugLog.w(TAG) { "Google Routes empty — falling back to Mapbox" }
-        }
-        mapboxRoutes(from, to, stops, alternatives, mode)
+        val online = runCatching {
+            if (com.example.opendash.data.ApiKeys.googleMaps.isNotBlank() && stops.isEmpty()) {
+                val google = googleRoutes(from, to, stops, alternatives, mode)
+                if (google.isNotEmpty()) return@runCatching google
+                DebugLog.w(TAG) { "Google Routes empty — falling back to Mapbox" }
+            }
+            mapboxRoutes(from, to, stops, alternatives, mode)
+        }.getOrDefault(emptyList())
+        if (online.isNotEmpty()) return@withContext online
+        // No signal / no key / provider failed → offline BRouter (needs downloaded routing data).
+        DebugLog.w(TAG) { "Online routing failed — trying offline (BRouter)" }
+        listOfNotNull(OfflineRouter.route(from, to, stops))
     }
 
     // ── Google Routes API (computeRoutes) ──────────────────────────────────
@@ -83,7 +89,11 @@ object Router {
                 put("intermediates", intermediates)
             }
             put("travelMode", mode.googleMode)
-            put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")
+            // TRAFFIC_AWARE (not _OPTIMAL): still traffic-aware, but stable call-to-call (no
+            // snapping to a parallel road on refresh), faster and cheaper. extraComputations is
+            // what actually turns on speedReadingIntervals for the traffic colouring.
+            put("routingPreference", "TRAFFIC_AWARE")
+            put("extraComputations", JSONArray().put("TRAFFIC_ON_POLYLINE"))
             put("computeAlternativeRoutes", if (stops.isNotEmpty()) false else alternatives)
             put("polylineEncoding", "ENCODED_POLYLINE")
             put("languageCode", "en-IN")
@@ -212,8 +222,23 @@ object Router {
         coords.addAll(stops)
         coords.add(to)
         val coordString = coords.joinToString(";") { "${it.lng},${it.lat}" }
-        val url = "$MAPBOX_BASE/driving/$coordString" +
+        // driving-traffic is traffic-aware but stingy with alternatives: when it returns one
+        // route, ask plain driving for alternates and keep only genuinely different roads.
+        val routes = mapboxRequest("driving-traffic", coordString, alternatives, mode, token, congestion = true).toMutableList()
+        if (alternatives && routes.size <= 1) {
+            mapboxRequest("driving", coordString, true, mode, token, congestion = false).forEach { r ->
+                if (routes.none { sameRoad(it, r) }) routes.add(r)
+            }
+        }
+        return routes
+    }
+
+    private fun mapboxRequest(
+        profile: String, coordString: String, alternatives: Boolean, mode: TravelMode, token: String, congestion: Boolean,
+    ): List<Route> {
+        val url = "$MAPBOX_BASE/$profile/$coordString" +
             "?alternatives=$alternatives&overview=full&geometries=polyline&steps=true" +
+            (if (congestion) "&annotations=congestion" else "") +
             (mode.mapboxExclude?.let { "&exclude=$it" } ?: "") +
             "&access_token=${URLEncoder.encode(token, "UTF-8")}"
         return try {
@@ -226,9 +251,22 @@ object Router {
             conn.disconnect()
             parseMapboxRoutes(body)
         } catch (e: Exception) {
-            DebugLog.w(TAG) { "mapboxRoutes() failed: ${e.message}" }
+            DebugLog.w(TAG) { "mapboxRequest($profile) failed: ${e.message}" }
             emptyList()
         }
+    }
+
+    /** True when [b] rides essentially the same roads as [a] (>=80% of samples within 40 m). */
+    private fun sameRoad(a: Route, b: Route): Boolean {
+        val step = (b.geometry.size / 30).coerceAtLeast(1)
+        val refStep = (a.geometry.size / 200).coerceAtLeast(1)
+        val ref = a.geometry.filterIndexed { i, _ -> i % refStep == 0 }
+        var near = 0; var total = 0
+        for (i in b.geometry.indices step step) {
+            total++
+            if (ref.any { GeoPoint.distMeters(b.geometry[i], it) < 40.0 }) near++
+        }
+        return total > 0 && near.toDouble() / total >= 0.8
     }
 
     private fun parseMapboxRoutes(json: String): List<Route> {
@@ -280,7 +318,30 @@ object Router {
             totalMeters = r0.optDouble("distance", cum.last()),
             totalSeconds = r0.optDouble("duration", 0.0),
             cumulative = cum,
+            congestion = parseMapboxCongestion(legs, geometry.size),
         )
+    }
+
+    /**
+     * Mapbox `annotation.congestion` (per leg, one value per segment) into the same 0/1/2
+     * levels as Google: low/unknown 0, moderate 1, heavy/severe 2. Empty if absent or the
+     * segment count doesn't line up with the geometry.
+     */
+    private fun parseMapboxCongestion(legs: JSONArray?, pointCount: Int): List<Int> {
+        if (legs == null || pointCount < 2) return emptyList()
+        val out = ArrayList<Int>(pointCount - 1)
+        for (li in 0 until legs.length()) {
+            val arr = legs.getJSONObject(li).optJSONObject("annotation")?.optJSONArray("congestion") ?: return emptyList()
+            for (i in 0 until arr.length()) {
+                out += when (arr.optString(i)) { "moderate" -> 1; "heavy", "severe" -> 2; else -> 0 }
+            }
+        }
+        if (out.none { it > 0 }) return emptyList()
+        return when {
+            out.size == pointCount - 1 -> out
+            out.size > pointCount - 1 -> out.subList(0, pointCount - 1)
+            else -> out + List(pointCount - 1 - out.size) { 0 }
+        }
     }
 
     // ── Shared helpers ─────────────────────────────────────────────────────

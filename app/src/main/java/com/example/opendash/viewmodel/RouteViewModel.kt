@@ -38,6 +38,8 @@ data class RouteState(
     val distanceText: String? = null,   // "218 km"
     val durationText: String? = null,   // "4h 50m"
     val etaText: String? = null,        // "13:32"
+    /** Why there is no road route: "no_key" (no Mapbox/Google key) or "failed" (request failed). */
+    val routeError: String? = null,
     val travelMode: Router.TravelMode = Router.TravelMode.BIKE,
     // In-app destination search
     val searchQuery: String = "",
@@ -87,6 +89,9 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Save the current resolved destination so it can be reused. No-op without coords. */
+    /** Set when a saved place is opened from Home, so back returns there (not Navigate idle). */
+    var returnHome = false
+
     fun saveCurrentDestination(name: String, note: String = "") {
         val d = _state.value.destination ?: return
         val lat = d.lat ?: return
@@ -100,7 +105,9 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
             if (routes.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     try {
-                        val file = java.io.File(getApplication<Application>().filesDir, "route_${sid}.json")
+                        // dest_route_*: offline route cache for a saved place. route_* is reserved
+                        // for custom trails (Home/Trails tell the two apart by that file).
+                        val file = java.io.File(getApplication<Application>().filesDir, "dest_route_${sid}.json")
                         file.writeText(com.example.opendash.dash.nav.Route.routesToJson(routes, selectedIdx))
                         DebugLog.i(TAG) { "Saved routes list cache for $sid" }
                     } catch (e: Exception) {
@@ -119,8 +126,11 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { 
                 repo.deleteSaved(loc)
                 try {
-                    val file = java.io.File(getApplication<Application>().filesDir, "route_${loc.sid}.json")
-                    if (file.exists()) file.delete()
+                    val dir = getApplication<Application>().filesDir
+                    listOf("route_${loc.sid}.json", "dest_route_${loc.sid}.json").forEach { n ->
+                        val file = java.io.File(dir, n)
+                        if (file.exists()) file.delete()
+                    }
                 } catch (e: Exception) {
                     // Ignore cache delete error
                 }
@@ -135,7 +145,10 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
             pendingNavigate = false,
         )
         // Try to load cached route from disk first (useful when offline)
-        val cacheFile = java.io.File(getApplication<Application>().filesDir, "route_${loc.sid}.json")
+        val dir = getApplication<Application>().filesDir
+        // Only custom trails replay a cached line. A saved place routes fresh from where you
+        // are now (its cache was planned from wherever you were when you saved it).
+        val cacheFile = java.io.File(dir, "route_${loc.sid}.json")
         if (cacheFile.exists()) {
             try {
                 val json = cacheFile.readText()
@@ -250,13 +263,18 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (loc.lat != null && loc.lng != null) {
             computeRoute()
+            if (loc.name == "Dropped pin") viewModelScope.launch {
+                placeName(loc.lat, loc.lng)?.let { n ->
+                    _state.value.destination?.let { d -> _state.value = _state.value.copy(destination = d.copy(name = n)) }
+                }
+            }
         } else if (loc.url != null) {
             viewModelScope.launch {
                 val (urlCoords, resolvedName) = LocationParser.resolve(loc.url)
                 val name = when {
                     loc.name.isNotBlank() && loc.name != "Loading…" -> loc.name
                     !resolvedName.isNullOrBlank() -> resolvedName
-                    urlCoords != null -> "Dropped pin"
+                    urlCoords != null -> placeName(urlCoords.first, urlCoords.second) ?: "Dropped pin"
                     else -> "Shared location"
                 }
                 // Named places (e.g. "Third Wave Coffee, … Hyderabad") have no coords in
@@ -270,6 +288,19 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
                 else DebugLog.w(TAG) { "No coords for '$name' (url+geocode both empty)" }
             }
         }
+    }
+
+    /** "Latur, Maharashtra" for bare coordinates, via the phone's own geocoder (no key needed). */
+    @Suppress("DEPRECATION")
+    private suspend fun placeName(lat: Double, lng: Double): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!Geocoder.isPresent()) return@runCatching null
+            val a = Geocoder(getApplication(), Locale.getDefault()).getFromLocation(lat, lng, 1)?.firstOrNull() ?: return@runCatching null
+            val place = a.featureName?.takeIf { f -> f.any { it.isLetter() } && f != a.locality }
+                ?: a.subLocality ?: a.locality ?: a.subAdminArea
+            listOfNotNull(place, a.locality?.takeIf { it != place } ?: a.adminArea?.takeIf { it != place })
+                .joinToString(", ").ifBlank { null }
+        }.getOrNull()
     }
 
     /** Geocode an address/place name to coordinates via the device's geocoder backend. */
@@ -304,6 +335,9 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     @SuppressLint("MissingPermission")
+    /** Try routing again (after adding a key or when the network is back). */
+    fun retryRoute() = computeRoute()
+
     private fun computeRoute() {
         val dest = _state.value.destination ?: return
         val destLat = dest.lat ?: return
@@ -334,6 +368,7 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
                     distanceText = fmtKm(primary.totalMeters),
                     durationText = fmtDuration(primary.totalSeconds),
                     etaText = fmtEta(primary.totalSeconds),
+                    routeError = null,
                 )
             } else {
                 // Offline fallback: calculate straight-line distance
@@ -345,9 +380,11 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
                     route = null,
                     routes = emptyList(),
                     routing = false,
-                    distanceText = "~" + fmtKm(distMeters) + " (direct)",
-                    durationText = "Offline mode",
-                    etaText = null
+                    distanceText = fmtKm(distMeters) + " straight line",
+                    durationText = null,
+                    etaText = null,
+                    routeError = if (com.example.opendash.data.ApiKeys.mapbox.isBlank() &&
+                        com.example.opendash.data.ApiKeys.googleMaps.isBlank()) "no_key" else "failed",
                 )
             }
         }
@@ -502,6 +539,12 @@ class RouteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun prepareRecordingRoute() {
         _state.value = _state.value.copy(isPreparingRouteRecording = true)
+    }
+
+    /** Backed out of the "record a trail" screen before starting — drop the setup state. */
+    fun cancelRecordingPrep() {
+        if (_state.value.isPreparingRouteRecording && !_state.value.isRecordingRoute)
+            _state.value = _state.value.copy(isPreparingRouteRecording = false)
     }
 
     @SuppressLint("MissingPermission")

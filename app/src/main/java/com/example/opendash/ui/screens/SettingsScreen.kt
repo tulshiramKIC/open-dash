@@ -10,28 +10,30 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -39,42 +41,42 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import com.example.opendash.BuildConfig
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.example.opendash.ui.OpenDashIcons
-import com.example.opendash.ui.components.*
-import com.example.opendash.ui.theme.*
+import com.example.opendash.BuildConfig
+import com.example.opendash.data.CurrencySettings
 import com.example.opendash.data.DashWallpaperFit
 import com.example.opendash.data.DashWallpaperKind
 import com.example.opendash.data.DashWallpaperPaths
-import com.example.opendash.data.CurrencySettings
 import com.example.opendash.data.NavSettings
 import com.example.opendash.data.OpenDashCurrency
+import com.example.opendash.ui.OpenDashIcons
+import com.example.opendash.ui.theme.*
 import com.example.opendash.viewmodel.ConnectionState
 import com.example.opendash.viewmodel.DashViewModel
 
-private enum class MorePage(val title: String) {
-    ROOT("Settings"),
-    HELP("Help"),
-    TERMS("Terms & Conditions"),
-    LICENSE("License"),
-}
+/*
+ * Settings in the shared language: big bold title, sentence-case section titles, white
+ * cards with quiet icon rows (grey circle, ink icon), app switches and ink segmented
+ * controls. Lime only on ink (switch thumb, selected segment text stays white on ink).
+ * Anything with more than one field (API keys, currency) opens a sheet.
+ */
+
+private enum class MorePage(val title: String) { ROOT("Settings"), HELP("Help"), TERMS("Terms & Conditions"), PRIVACY("Privacy"), LICENSE("License") }
 
 @Composable
 fun SettingsScreen(
@@ -85,19 +87,34 @@ fun SettingsScreen(
     onOpenOfflineMaps: () -> Unit = {},
 ) {
     val dashUi by dashViewModel.ui.collectAsState()
-
-    var slideshowInterval by remember {
-        mutableStateOf(dashViewModel.getWallpaperSlideshowInterval())
-    }
-    var units       by remember { mutableStateOf("Kilometres") }
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    var slideshowInterval by remember { mutableStateOf(dashViewModel.getWallpaperSlideshowInterval()) }
     fun callPermissionGranted(): Boolean = ContextCompat.checkSelfPermission(
-        ctx,
-        android.Manifest.permission.ANSWER_PHONE_CALLS,
+        ctx, android.Manifest.permission.ANSWER_PHONE_CALLS,
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    var mediaAccessGranted by remember {
-        mutableStateOf(com.example.opendash.media.MediaInfoProvider.isAccessGranted(ctx))
+    var mediaAccessGranted by remember { mutableStateOf(com.example.opendash.media.MediaInfoProvider.isAccessGranted(ctx)) }
+    val musicAlwaysOn by com.example.opendash.data.NavSettings.musicAlwaysOn.collectAsState()
+    val dashTurnCircle by com.example.opendash.data.NavSettings.dashTurnCircle.collectAsState()
+    val roadNameOnDash by com.example.opendash.data.NavSettings.roadNameOnDash.collectAsState()
+    val googleMaps by com.example.opendash.data.NavSettings.googleMaps.collectAsState()
+    val mapMode by com.example.opendash.data.NavSettings.mapMode.collectAsState()
+    val dashMapLibre by com.example.opendash.data.NavSettings.dashMapLibre.collectAsState()
+    var showGoogleInfo by remember { mutableStateOf(false) }
+    if (showGoogleInfo) OSheet({ showGoogleInfo = false }) {
+        OSheetHead("Google map images", "What this is and its limits", { showGoogleInfo = false })
+        Spacer(Modifier.height(12.dp))
+        listOf(
+            "What it is" to "OpenDash shows Google Maps' own map pictures (tiles), downloaded directly from Google's tile server. No Google Maps app runs and no API key is used.",
+            "Unofficial" to "This is not Google's official API and goes against Google's terms. Google can block it at any time, and the map would then stop loading.",
+            "No offline areas" to "Google pictures can't be downloaded in advance. With no signal the app maps switch to OpenFreeMap; the dash uses whatever was cached.",
+            "When off" to "App maps use OpenFreeMap (upright names, offline areas). The dash uses OpenStreetMap tiles.",
+        ).forEach { (t, d) ->
+            Text(t, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+            Text(d, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+        }
     }
     var callAccessGranted by remember { mutableStateOf(callPermissionGranted()) }
     DisposableEffect(lifecycleOwner) {
@@ -110,20 +127,20 @@ fun SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val callPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { callAccessGranted = it }
+    val callPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { callAccessGranted = it }
+    fun openAppSettings() = runCatching {
+        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", ctx.packageName, null)))
+    }
+
     val themeMode by OpenDashThemeController.mode.collectAsState()
-    val dynamicColor by OpenDashThemeController.dynamic.collectAsState()
     val liveTraffic by NavSettings.liveTraffic.collectAsState()
     val customTrailsEnabled by NavSettings.customTrailsEnabled.collectAsState()
-    remember(ctx) {
-        CurrencySettings.init(ctx)
-        NavSettings.init(ctx)
-        true
-    }
+    remember(ctx) { CurrencySettings.init(ctx); NavSettings.init(ctx); true }
     val selectedCurrency by CurrencySettings.currency.collectAsState()
-    var currencyMenuExpanded by remember { mutableStateOf(false) }
+
+
+    // Wallpaper editing state (crop of a just-picked image, or of the current one)
     var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
     var pendingWallpaperPreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var cropX by remember { mutableFloatStateOf(0f) }
@@ -136,17 +153,10 @@ fun SettingsScreen(
             0 -> Unit
             1 -> {
                 val uri = uris.first()
-                pendingWallpaperUri = uri
-                cropX = 0f
-                cropY = 0f
-                fitMode = DashWallpaperFit.CROP
+                pendingWallpaperUri = uri; cropX = 0f; cropY = 0f; fitMode = DashWallpaperFit.CROP
                 pendingWallpaperPreview = wallpaperPreviewFromUri(ctx, uri)
             }
-            else -> {
-                pendingWallpaperUri = null
-                pendingWallpaperPreview = null
-                dashViewModel.addWallpapersFromUris(uris)
-            }
+            else -> { pendingWallpaperUri = null; pendingWallpaperPreview = null; dashViewModel.addWallpapersFromUris(uris) }
         }
     }
     val wallpaperPreview = remember(dashUi.wallpaperPath, dashUi.wallpaperKind) {
@@ -158,739 +168,579 @@ fun SettingsScreen(
         }
     }
 
-    // Real voice setting, shared with RouteScreen via the VoiceManager singleton.
-    val voiceManager = remember { com.example.opendash.dash.nav.VoiceManager.get(ctx) }
-    val voiceMode by voiceManager.mode.collectAsState()
-    val voice = when (voiceMode) {
-        com.example.opendash.dash.nav.VoiceMode.OFF   -> "Off"
-        com.example.opendash.dash.nav.VoiceMode.CHIME -> "Chime"
-        com.example.opendash.dash.nav.VoiceMode.FULL  -> "Full TTS"
-    }
-    var updateMessage by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableStateOf(MorePage.ROOT) }
+    var keySheet by remember { mutableStateOf<String?>(null) }
+    var showCurrency by remember { mutableStateOf(false) }
     BackHandler(enabled = page != MorePage.ROOT) { page = MorePage.ROOT }
-
     if (page != MorePage.ROOT) {
         MoreInformationPage(page = page, onBack = { page = MorePage.ROOT })
         return
     }
 
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(18.dp)
-            .padding(bottom = 100.dp),
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp, bottom = 190.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 22.dp, top = 10.dp),
-        ) {
-            Text(
-                page.title,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = GeistFamily,
-                modifier = Modifier.weight(1f),
-            )
-            if (page == MorePage.ROOT) {
-                OpenDashIconBtn(
-                    icon = OpenDashIcons.Help,
-                    onClick = { page = MorePage.HELP },
-                    size = 42.dp,
-                )
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            Text("Settings", color = MaterialTheme.colorScheme.onSurface, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                fontFamily = AppFont, letterSpacing = (-0.6).sp, modifier = Modifier.weight(1f))
+            RoundIcon(OpenDashIcons.Help, "Help") { page = MorePage.HELP }
         }
 
-        // No "Connection" section either: auto-connect fires only on the Dash tab, and the
-        // only reason to open that tab is to project — a switch to not-connect serves no one.
-
-        // No "During a ride" toggles: screen-off streaming + keep-awake ARE the product
-        // (the whole reason OpenDash exists vs the RE app) — always on, not optional.
-
-        SectionLabel("Media & calls on dash")
-        SettingsGroup(padding = 6.dp) {
-            SettingRow(
-                OpenDashIcons.Bell,
-                "Now playing & caller cards",
-                if (mediaAccessGranted) "Enabled for active media and calls" else "Allow notification access",
-                control = {
-                    OpenDashChip(
-                        if (mediaAccessGranted) "On" else "Enable",
-                        if (mediaAccessGranted) ChipTone.Gold else ChipTone.Off,
-                        dot = true,
-                    )
-                },
-                onClick = if (mediaAccessGranted) null else {
-                    {
-                        runCatching {
-                            ctx.startActivity(
-                                com.example.opendash.media.MediaInfoProvider.accessSettingsIntent(),
-                            )
-                        }
-                    }
-                },
-            )
-            SettingsDivider(Modifier.padding(horizontal = 6.dp))
-            SettingRow(
-                OpenDashIcons.Bt,
-                "Answer calls from joystick",
-                if (callAccessGranted) "UP answers; DOWN rejects or ends" else "Allow call controls",
-                control = {
-                    OpenDashChip(
-                        if (callAccessGranted) "On" else "Enable",
-                        if (callAccessGranted) ChipTone.Gold else ChipTone.Off,
-                        dot = true,
-                    )
-                },
-                onClick = if (callAccessGranted) null else {
-                    { callPermissionLauncher.launch(android.Manifest.permission.ANSWER_PHONE_CALLS) }
-                },
-                last = true,
-            )
-        }
-
-        SectionLabel("Appearance")
-        SettingsGroup(padding = 6.dp) {
-            SettingRow(
-                icon = OpenDashIcons.Palette,
-                title = "Theme",
-                sub = themeMode.label,
-                control = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ThemeMode.entries.forEach { m ->
-                            val active = themeMode == m
-                            Text(
-                                m.short,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                fontFamily = GeistFamily,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (active) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh
-                                    )
-                                    .clickable { OpenDashThemeController.setMode(ctx, m) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                            )
-                        }
-                    }
-                },
-                last = true,
-            )
-        }
-
-        SectionLabel("Navigation")
-        SettingsGroup(padding = 6.dp) {
-            SettingRow(
-                icon = OpenDashIcons.Download,
-                title = "Offline maps",
-                sub = "Download map areas to navigate with no signal",
-                control = { Icon(OpenDashIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
-                onClick = onOpenOfflineMaps,
-            )
-            SettingsDivider(Modifier.padding(horizontal = 6.dp))
-            SettingRow(
-                icon = OpenDashIcons.Navi,
-                title = "Live traffic updates",
-                sub = "Refresh route traffic while riding (uses a little data/API). Off = traffic shown once when the route is planned.",
-                control = {
-                    androidx.compose.material3.Switch(
-                        checked = liveTraffic,
-                        onCheckedChange = { NavSettings.setLiveTraffic(ctx, it) },
-                    )
-                },
-            )
-            SettingsDivider(Modifier.padding(horizontal = 6.dp))
-            SettingRow(
-                icon = OpenDashIcons.Pin,
-                title = "Custom trails & tracking",
-                sub = "Enable recording manual trail paths and importing GPX coordinates",
-                control = {
-                    androidx.compose.material3.Switch(
-                        checked = customTrailsEnabled,
-                        onCheckedChange = { NavSettings.setCustomTrailsEnabled(ctx, it) },
-                    )
-                },
-                last = true,
-            )
-        }
-
-        SectionLabel("API Keys")
-        ApiKeysGroup()
-
-        SectionLabel("Dash Wallpaper")
-        SettingsGroup(padding = 14.dp) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SettingsIconBubble(OpenDashIcons.Moon)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when {
-                            pendingWallpaperPreview != null -> if (pendingWallpaperUri == null) "Edit selected media" else "Adjust dash crop"
-                            dashUi.wallpaperSaving -> "Saving wallpaper…"
-                            dashUi.wallpaperPath == null -> "Default idle screen"
-                            else -> "Gallery ${dashUi.wallpaperGalleryIndex + 1} of ${dashUi.wallpaperGalleryCount}"
-                        },
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = GeistFamily,
-                    )
-                    Text(
-                        "Up to 5 images, GIFs, or videos. Videos are capped at 8 fps. Use joystick left/right while idle.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+        // ── On the dash ──
+        Section("On the dash")
+        Card {
+            Row1(OpenDashIcons.Bell, "Now playing and callers", if (mediaAccessGranted) "Shown on the dash" else "Needs notification access",
+                onClick = { runCatching { ctx.startActivity(com.example.opendash.media.MediaInfoProvider.accessSettingsIntent()) } }) {
+                OdSwitch(mediaAccessGranted) {
+                    runCatching { ctx.startActivity(com.example.opendash.media.MediaInfoProvider.accessSettingsIntent()) }
                 }
             }
-            dashUi.wallpaperError?.let { error ->
-                Text(
-                    error,
-                    color = Alert,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
+            Divider()
+            Row1(OpenDashIcons.Route, "Turn arrows on the dash", if (dashTurnCircle) "In the dash's own circle, like the RE app" else "Off",
+                onClick = { com.example.opendash.data.NavSettings.setDashTurnCircle(ctx, !dashTurnCircle) }) {
+                OdSwitch(dashTurnCircle) { com.example.opendash.data.NavSettings.setDashTurnCircle(ctx, it) }
             }
+            Divider()
+            Row1(OpenDashIcons.Road, "Road name on the dash",
+                if (roadNameOnDash) "Band shows the road while navigating" else "Band shows music controls while navigating",
+                onClick = { com.example.opendash.data.NavSettings.setRoadNameOnDash(ctx, !roadNameOnDash) }) {
+                OdSwitch(roadNameOnDash) { com.example.opendash.data.NavSettings.setRoadNameOnDash(ctx, it) }
+            }
+            Divider()
+            Row1(OpenDashIcons.Play, "Always show music", if (musicAlwaysOn) "Stays on the dash while playing" else "Shows for 6 s on track change",
+                onClick = { com.example.opendash.data.NavSettings.setMusicAlwaysOn(ctx, !musicAlwaysOn) }) {
+                OdSwitch(musicAlwaysOn) { com.example.opendash.data.NavSettings.setMusicAlwaysOn(ctx, it) }
+            }
+            Divider()
+            Row1(OpenDashIcons.Phone, "Joystick call control", "Up answers, down rejects. Phone calls only",
+                onClick = { if (callAccessGranted) openAppSettings() else callPermissionLauncher.launch(android.Manifest.permission.ANSWER_PHONE_CALLS) }) {
+                OdSwitch(callAccessGranted) {
+                    if (callAccessGranted) openAppSettings() else callPermissionLauncher.launch(android.Manifest.permission.ANSWER_PHONE_CALLS)
+                }
+            }
+        }
+
+        // ── Dash wallpaper ──
+        Section("Dash wallpaper")
+        Card(padding = 16.dp) {
+            Text(
+                when {
+                    pendingWallpaperPreview != null -> "Adjust how it sits on the dash"
+                    dashUi.wallpaperSaving -> "Saving…"
+                    dashUi.wallpaperPath == null -> "Shown on the dash while idle. Joystick left/right switches."
+                    else -> "Shown while idle. Joystick left/right switches."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, fontFamily = AppFont,
+            )
+            dashUi.wallpaperError?.let { Text(it, color = UrgDue, fontSize = 12.5.sp, fontFamily = AppFont, modifier = Modifier.padding(top = 8.dp)) }
+
             if (pendingWallpaperPreview != null) {
-                Spacer(Modifier.height(14.dp))
-                DashCropPreview(
-                    image = pendingWallpaperPreview!!,
-                    horizontalBias = cropX,
-                    verticalBias = cropY,
-                    fit = fitMode,
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 Spacer(Modifier.height(12.dp))
-                OpenDashSegmented(
-                    options = listOf("Crop", "Fit height", "Fit width"),
-                    selected = fitMode.label(),
-                    onSelect = { fitMode = it.toWallpaperFit() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                Eyebrow("Horizontal position")
-                Slider(value = cropX, onValueChange = { cropX = it }, valueRange = -1f..1f)
-                Eyebrow("Vertical position")
-                Slider(value = cropY, onValueChange = { cropY = it }, valueRange = -1f..1f)
-            } else if (wallpaperPreview != null) {
+                DashCropPreview(pendingWallpaperPreview!!, cropX, cropY, fitMode, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                Segmented(listOf("Crop", "Fit height", "Fit width"), DashWallpaperFit.entries.indexOf(fitMode),
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { fitMode = DashWallpaperFit.entries[it] }
+                if (fitMode == DashWallpaperFit.CROP) {
+                    Spacer(Modifier.height(10.dp))
+                    FieldLabel("Left / right")
+                    InkSlider(cropX) { cropX = it }
+                    FieldLabel("Up / down")
+                    InkSlider(cropY) { cropY = it }
+                }
                 Spacer(Modifier.height(14.dp))
-                DashCropPreview(
-                    image = wallpaperPreview,
-                    horizontalBias = dashUi.wallpaperCropX,
-                    verticalBias = dashUi.wallpaperCropY,
-                    fit = dashUi.wallpaperFit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(dashUi.wallpaperGalleryCount) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Cancel", Modifier.weight(1f), dark = false) { pendingWallpaperUri = null; pendingWallpaperPreview = null }
+                    LimePill("Save", OpenDashIcons.Check, Modifier.weight(1f), fill = true) {
+                        val uri = pendingWallpaperUri
+                        if (uri != null) dashViewModel.setWallpaperFromUri(uri, cropX, cropY, fitMode)
+                        else dashViewModel.updateCurrentWallpaperOptions(cropX, cropY, fitMode)
+                        pendingWallpaperUri = null; pendingWallpaperPreview = null
+                    }
+                }
+            } else {
+                if (wallpaperPreview != null) {
+                    Spacer(Modifier.height(12.dp))
+                    DashCropPreview(
+                        wallpaperPreview, dashUi.wallpaperCropX, dashUi.wallpaperCropY, dashUi.wallpaperFit,
+                        Modifier.fillMaxWidth().pointerInput(dashUi.wallpaperGalleryCount) {
                             var dragX = 0f
                             detectHorizontalDragGestures(
                                 onDragStart = { dragX = 0f },
                                 onHorizontalDrag = { _, amount -> dragX += amount },
                                 onDragEnd = {
-                                    if (dashUi.wallpaperGalleryCount > 1 && kotlin.math.abs(dragX) > 60f) {
+                                    if (dashUi.wallpaperGalleryCount > 1 && kotlin.math.abs(dragX) > 60f)
                                         dashViewModel.cycleWallpaperFromSettings(if (dragX < 0) 1 else -1)
-                                    }
                                 },
                             )
                         },
-                    showGuide = true,
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (pendingWallpaperPreview != null && pendingWallpaperUri != null) {
-                    OpenDashBtn(
-                        if (pendingWallpaperUri == null) "Save edit" else "Save crop",
-                        onClick = {
-                            val uri = pendingWallpaperUri
-                            if (uri != null) {
-                                dashViewModel.setWallpaperFromUri(uri, cropX, cropY, fitMode)
-                            } else {
-                                dashViewModel.updateCurrentWallpaperOptions(cropX, cropY, fitMode)
-                            }
-                            pendingWallpaperUri = null
-                            pendingWallpaperPreview = null
-                        },
-                        icon = OpenDashIcons.Check,
-                        variant = BtnVariant.Primary,
-                        size = BtnSize.Sm,
-                        modifier = Modifier.weight(1f),
                     )
-                    OpenDashBtn(
-                        "Cancel",
-                        onClick = {
-                            pendingWallpaperUri = null
-                            pendingWallpaperPreview = null
-                        },
-                        icon = OpenDashIcons.X,
-                        variant = BtnVariant.Ghost,
-                        size = BtnSize.Sm,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else if (pendingWallpaperPreview != null) {
-                    OpenDashBtn(
-                        "Save edit",
-                        onClick = {
-                            dashViewModel.updateCurrentWallpaperOptions(cropX, cropY, fitMode)
-                            pendingWallpaperUri = null
-                            pendingWallpaperPreview = null
-                        },
-                        icon = OpenDashIcons.Check,
-                        variant = BtnVariant.Primary,
-                        size = BtnSize.Sm,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OpenDashBtn(
-                        "Cancel",
-                        onClick = {
-                            pendingWallpaperUri = null
-                            pendingWallpaperPreview = null
-                        },
-                        icon = OpenDashIcons.X,
-                        variant = BtnVariant.Ghost,
-                        size = BtnSize.Sm,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (dashUi.wallpaperGalleryCount > 1) {
-                                OpenDashIconBtn(
-                                    icon = OpenDashIcons.ChevronLeft,
-                                    onClick = { dashViewModel.cycleWallpaperFromSettings(-1) },
-                                    size = 40.dp,
-                                )
-                            }
-                            OpenDashBtn(
-                                "Add media",
-                                onClick = {
-                                    wallpaperMultiPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                    )
-                                },
-                                icon = OpenDashIcons.Plus,
-                                variant = BtnVariant.Primary,
-                                size = BtnSize.Sm,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (dashUi.wallpaperGalleryCount > 1) {
-                                OpenDashIconBtn(
-                                    icon = OpenDashIcons.ChevronRight,
-                                    onClick = { dashViewModel.cycleWallpaperFromSettings(1) },
-                                    size = 40.dp,
-                                )
-                            }
+                }
+                // Gallery: round thumbnails + an add slot; the selected one gets edit / remove
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    dashUi.wallpaperGallery.forEachIndexed { i, (path, kind) ->
+                        WallThumb(path, kind, selected = i == dashUi.wallpaperGalleryIndex) {
+                            val delta = i - dashUi.wallpaperGalleryIndex
+                            if (delta != 0) dashViewModel.cycleWallpaperFromSettings(delta)
                         }
-                        if (dashUi.wallpaperPath != null) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OpenDashBtn(
-                                    "Edit current",
-                                    onClick = {
-                                        pendingWallpaperUri = null
-                                        pendingWallpaperPreview = wallpaperPreview
-                                        cropX = dashUi.wallpaperCropX
-                                        cropY = dashUi.wallpaperCropY
-                                        fitMode = dashUi.wallpaperFit
-                                    },
-                                    icon = OpenDashIcons.Edit,
-                                    variant = BtnVariant.Ghost,
-                                    size = BtnSize.Sm,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OpenDashBtn(
-                                    "Remove",
-                                    onClick = { dashViewModel.clearWallpaper() },
-                                    icon = OpenDashIcons.X,
-                                    variant = BtnVariant.Ghost,
-                                    size = BtnSize.Sm,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+                    }
+                    if (dashUi.wallpaperGallery.size < DashWallpaperPaths.MAX_SLOTS) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable { wallpaperMultiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                        ) { Icon(OpenDashIcons.Plus, "Add media", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp)) }
                     }
                 }
-            }
-            if (pendingWallpaperPreview == null) {
-                Spacer(Modifier.height(14.dp))
-                SettingsDivider(Modifier.padding(horizontal = 6.dp))
-                Spacer(Modifier.height(14.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 13.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SettingsIconBubble(OpenDashIcons.Clock, modifier = Modifier.size(42.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Column {
-                            Text("Slideshow rotation", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily)
-                            Text(
-                                when (slideshowInterval) {
-                                    60 -> "Every minute"
-                                    300 -> "Every 5 minutes"
-                                    600 -> "Every 10 minutes"
-                                    else -> "Off"
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
+                if (dashUi.wallpaperPath != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallChip(OpenDashIcons.Edit, "Adjust") {
+                            pendingWallpaperUri = null; pendingWallpaperPreview = wallpaperPreview
+                            cropX = dashUi.wallpaperCropX; cropY = dashUi.wallpaperCropY; fitMode = dashUi.wallpaperFit
                         }
+                        SmallChip(OpenDashIcons.Trash, "Remove") { dashViewModel.clearWallpaper() }
                     }
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(0 to "Off", 60 to "1m", 300 to "5m", 600 to "10m").forEach { (sec, label) ->
-                            val active = slideshowInterval == sec
-                            Text(
-                                label,
-                                color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                fontFamily = GeistFamily,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (active) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceContainerHigh
-                                    )
-                                    .clickable {
-                                        slideshowInterval = sec
-                                        dashViewModel.setWallpaperSlideshowInterval(sec)
-                                    }
-                                    .padding(vertical = 10.dp),
-                            )
-                        }
-                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                FieldLabel("Switch automatically")
+                val opts = listOf(0, 60, 300, 600)
+                Segmented(listOf("Off", "1 min", "5 min", "10 min"), opts.indexOf(slideshowInterval).coerceAtLeast(0),
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    slideshowInterval = opts[it]; dashViewModel.setWallpaperSlideshowInterval(opts[it])
                 }
             }
         }
 
-        SectionLabel("Units & Currency")
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            var unitsMenuExpanded by remember { mutableStateOf(false) }
-            Box(Modifier.weight(1f)) {
-                Surface(
-                    onClick = { unitsMenuExpanded = true },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SettingsIconBubble(OpenDashIcons.Units, modifier = Modifier.size(32.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Units",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = GeistFamily
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            units,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.5.sp,
-                            fontFamily = GeistFamily
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = unitsMenuExpanded,
-                    onDismissRequest = { unitsMenuExpanded = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    listOf("Kilometres", "Miles").forEach { option ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    option,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = GeistFamily,
-                                )
-                            },
-                            trailingIcon = if (option == units) {
-                                { Icon(OpenDashIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            onClick = {
-                                units = option
-                                unitsMenuExpanded = false
-                            }
-                        )
-                    }
-                }
+        // ── Navigation ──
+        Section("Navigation")
+        Card {
+            Row1(OpenDashIcons.Download, "Offline maps", "Ride with no signal", onClick = onOpenOfflineMaps) { Chevron() }
+            Divider()
+            Row1(OpenDashIcons.Layers, "Map look", when (mapMode) { 1 -> "Always day"; 2 -> "Always night"; else -> "Night after sunset, day after sunrise" })
+            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                Segmented(listOf("Auto", "Day", "Night"), mapMode,
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { com.example.opendash.data.NavSettings.setMapMode(ctx, it) }
             }
-
-            var currencyMenuExpanded by remember { mutableStateOf(false) }
-            Box(Modifier.weight(1f)) {
-                Surface(
-                    onClick = { currencyMenuExpanded = true },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SettingsIconBubble(OpenDashIcons.Chart, modifier = Modifier.size(32.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Currency",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = GeistFamily
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            selectedCurrency.code,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.5.sp,
-                            fontFamily = GeistFamily,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            Divider()
+            Row1(OpenDashIcons.Dash, "Dash map: MapLibre (beta)",
+                if (dashMapLibre) "Same map as the app, drawn on the phone's GPU. Reconnect to apply" else "Off: map pictures",
+                onClick = { com.example.opendash.data.NavSettings.setDashMapLibre(ctx, !dashMapLibre) }) {
+                OdSwitch(dashMapLibre) { com.example.opendash.data.NavSettings.setDashMapLibre(ctx, it) }
+            }
+            Divider()
+            Row1(OpenDashIcons.Layers, "Google map images", if (googleMaps) "Google look on the dash and app maps" else "Off: OpenFreeMap / OpenStreetMap",
+                onClick = { com.example.opendash.data.NavSettings.setGoogleMaps(ctx, !googleMaps) }) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp).clip(CircleShape)
+                    .clickable { showGoogleInfo = true }) {
+                    Text("i", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = AppFont)
                 }
-                DropdownMenu(
-                    expanded = currencyMenuExpanded,
-                    onDismissRequest = { currencyMenuExpanded = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.heightIn(max = 320.dp),
-                ) {
-                    OpenDashCurrency.entries.forEach { currency ->
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        currency.code,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = GeistFamily,
-                                    )
-                                    Text(
-                                        "${currency.displayName} · ${currency.symbol}",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            },
-                            trailingIcon = if (currency == selectedCurrency) {
-                                { Icon(OpenDashIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            onClick = {
-                                CurrencySettings.select(ctx, currency)
-                                currencyMenuExpanded = false
-                            },
-                        )
-                    }
-                }
+                Spacer(Modifier.width(6.dp))
+                OdSwitch(googleMaps) { com.example.opendash.data.NavSettings.setGoogleMaps(ctx, it) }
+            }
+            Divider()
+            val hasGoogle = com.example.opendash.data.ApiKeys.user.collectAsState().value.googleMaps.isNotBlank() ||
+                com.example.opendash.data.ApiKeys.googleMaps.isNotBlank()
+            Row1(OpenDashIcons.Broadcast, "Live traffic",
+                if (hasGoogle) "Refresh traffic every 2 min while riding" else "Needs a Google Maps key",
+                onClick = if (hasGoogle) null else ({ keySheet = "google" })) {
+                if (hasGoogle) OdSwitch(liveTraffic) { NavSettings.setLiveTraffic(ctx, it) }
+                else Box(Modifier.alpha(0.35f)) { OdSwitch(false) { keySheet = "google" } }
+            }
+            Divider()
+            Row1(OpenDashIcons.Route, "Custom trails", "Record rides and import GPX") {
+                OdSwitch(customTrailsEnabled) { NavSettings.setCustomTrailsEnabled(ctx, it) }
             }
         }
 
+        // ── Map services (keys) ──
+        Section("Map services")
+        val user by com.example.opendash.data.ApiKeys.user.collectAsState()
+        fun keyState(userValue: String, pref: String): Pair<String, Boolean> = when {
+            userValue.isNotBlank() -> "Your key" to true
+            com.example.opendash.data.ApiKeys.hasBuildDefault(pref) -> "Built-in key" to true
+            else -> "Not set" to false
+        }
+        Card {
+            val mb = keyState(user.mapbox, com.example.opendash.data.ApiKeys.KEY_MAPBOX)
+            Row1(OpenDashIcons.Layers, "Mapbox", null, onClick = { keySheet = "mapbox" }) { KeyStatus(mb.first, mb.second); Chevron() }
+            Divider()
+            val gg = keyState(user.googleMaps, com.example.opendash.data.ApiKeys.KEY_GOOGLE)
+            Row1(OpenDashIcons.Search, "Google Maps", null, onClick = { keySheet = "google" }) { KeyStatus(gg.first, gg.second); Chevron() }
+            Divider()
+            val sb = keyState(if (user.supabaseUrl.isNotBlank() && user.supabaseAnon.isNotBlank()) "set" else "",
+                com.example.opendash.data.ApiKeys.KEY_SUPABASE_URL)
+            Row1(OpenDashIcons.GroupRide, "Group ride server", null, onClick = { keySheet = "supabase" }) { KeyStatus(sb.first, sb.second); Chevron() }
+        }
 
+        // ── App ──
+        Section("App")
+        Card {
+            Row1(OpenDashIcons.Palette, "Theme", themeMode.label)
+            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                Segmented(ThemeMode.entries.map { it.short }, ThemeMode.entries.indexOf(themeMode),
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { OpenDashThemeController.setMode(ctx, ThemeMode.entries[it]) }
+            }
+            Divider()
+            Row1(OpenDashIcons.Wallet, "Currency", "${selectedCurrency.displayName} (${selectedCurrency.symbol})",
+                onClick = { showCurrency = true }) { Chevron() }
+        }
 
+        // Footer
         Spacer(Modifier.height(24.dp))
-        Row(
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Terms & Conditions",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = GeistFamily,
-                modifier = Modifier.clickable { page = MorePage.TERMS }
-            )
-            Text(
-                text = "•",
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                fontSize = 12.5.sp
-            )
-            Text(
-                text = "License",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = GeistFamily,
-                modifier = Modifier.clickable { page = MorePage.LICENSE }
-            )
+        Row(Modifier.align(Alignment.CenterHorizontally), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FooterLink("Terms") { page = MorePage.TERMS }
+            Text("·", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
+            FooterLink("Privacy") { page = MorePage.PRIVACY }
+            Text("·", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
+            FooterLink("License") { page = MorePage.LICENSE }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "OpenDash v${BuildConfig.VERSION_NAME} · local only",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = GeistMonoFamily,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
+        Text("OpenDash ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp, fontFamily = AppFont, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp))
     }
+
+    keySheet?.let { k -> ApiKeySheet(k) { keySheet = null } }
+    if (showCurrency) CurrencySheet(selectedCurrency, onPick = { CurrencySettings.select(ctx, it); showCurrency = false }, onDismiss = { showCurrency = false })
+}
+
+// ── Building blocks ─────────────────────────────────────────────────────────
+
+@Composable
+private fun Section(title: String) {
+    Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont,
+        modifier = Modifier.padding(start = 4.dp, top = 24.dp, bottom = 10.dp))
 }
 
 @Composable
-private fun SettingsGroup(
-    modifier: Modifier = Modifier,
-    padding: Dp = 0.dp,
-    content: @Composable ColumnScope.() -> Unit,
+private fun Card(padding: androidx.compose.ui.unit.Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(if (padding > 0.dp) padding else 0.dp).padding(vertical = if (padding > 0.dp) 0.dp else 4.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun Divider() {
+    Box(Modifier.padding(start = 66.dp, end = 16.dp).fillMaxWidth().height(1.dp)
+        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)))
+}
+
+/** Quiet row: grey icon circle, title, one short line, trailing control. */
+@Composable
+private fun Row1(
+    icon: ImageVector, title: String, sub: String?,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 1.dp,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().let { if (onClick != null) it.clickable(onClick = onClick) else it }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Column(Modifier.padding(padding), content = content)
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = AppFont)
+            if (sub != null) Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = AppFont,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (trailing != null) { Spacer(Modifier.width(8.dp)); trailing() }
     }
 }
 
 @Composable
-private fun SettingsIconBubble(icon: ImageVector, modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .size(46.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
-    ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+private fun Chevron() = Icon(OpenDashIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+
+@Composable
+private fun KeyStatus(label: String, ok: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 6.dp)) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(if (ok) UrgOk else MaterialTheme.colorScheme.outline))
+        Spacer(Modifier.width(5.dp))
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = AppFont)
     }
 }
 
 @Composable
-private fun SettingsDivider(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)))
+private fun SmallChip(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = AppFont)
+    }
 }
 
 @Composable
-private fun SettingsToggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    Switch(
-        checked = on,
-        onCheckedChange = onChange,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-            checkedTrackColor = MaterialTheme.colorScheme.primary,
-            checkedBorderColor = MaterialTheme.colorScheme.primary,
-            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+private fun FooterLink(label: String, onClick: () -> Unit) {
+    Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFamily = AppFont,
+        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp))
+}
+
+@Composable
+private fun InkSlider(value: Float, onChange: (Float) -> Unit) {
+    Slider(
+        value = value, onValueChange = onChange, valueRange = -1f..1f,
+        colors = SliderDefaults.colors(
+            thumbColor = Ink, activeTrackColor = Ink,
+            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         ),
     )
 }
 
 @Composable
-private fun MoreRow(
-    icon: ImageVector,
-    title: String,
-    sub: String,
-    last: Boolean = false,
-    control: @Composable () -> Unit = {
-        Icon(OpenDashIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-    },
-    onClick: (() -> Unit)? = null,
-) {
-    SettingRow(icon = icon, title = title, sub = sub, control = control, last = last, onClick = onClick)
+private fun WallThumb(path: String, kind: DashWallpaperKind, selected: Boolean, onClick: () -> Unit) {
+    val img = remember(path) {
+        if (kind == DashWallpaperKind.VIDEO) wallpaperPreviewFromVideo(path)
+        else runCatching {
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        Modifier.size(52.dp).clip(CircleShape)
+            .then(if (selected) Modifier.border(2.5.dp, Ink, CircleShape) else Modifier)
+            .padding(if (selected) 4.dp else 0.dp).clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(onClick = onClick),
+    ) {
+        if (img != null) Image(img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    }
+}
+
+// ── Sheets ──────────────────────────────────────────────────────────────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = null,
+        sheetGesturesEnabled = false,
+    ) {
+        CompositionLocalProvider(LocalOverscrollFactory provides null) {
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp).padding(top = 18.dp, bottom = 16.dp),
+                content = content,
+            )
+        }
+    }
 }
 
 @Composable
+private fun SheetHead(title: String, sub: String?, onClose: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = AppFont)
+            if (sub != null) Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont)
+        }
+        RoundIcon(OpenDashIcons.X, "Close", onClick = onClose)
+    }
+}
+
+@Composable
+private fun CurrencySheet(selected: OpenDashCurrency, onPick: (OpenDashCurrency) -> Unit, onDismiss: () -> Unit) {
+    SSheet(onDismiss) {
+        SheetHead("Currency", "Used for expenses and fuel", onDismiss)
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 4.dp)) {
+            OpenDashCurrency.entries.forEach { c ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { onPick(c) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text(c.symbol, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                        fontFamily = AppFont, modifier = Modifier.width(40.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(c.displayName, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontFamily = AppFont)
+                        Text(c.code, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontFamily = AppFont)
+                    }
+                    if (c == selected) Icon(OpenDashIcons.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+/** One sheet per provider: what it's for, numbered steps, console link, field(s), Save. */
+@Composable
+internal fun ApiKeySheet(kind: String, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val user by com.example.opendash.data.ApiKeys.user.collectAsState()
+    var google by remember { mutableStateOf(user.googleMaps) }
+    var mapbox by remember { mutableStateOf(user.mapbox) }
+    var supaUrl by remember { mutableStateOf(user.supabaseUrl) }
+    var supaKey by remember { mutableStateOf(user.supabaseAnon) }
+
+    data class Info(val title: String, val tag: String, val why: String, val steps: List<String>, val url: String)
+    val info = when (kind) {
+        "google" -> Info("Google Maps", "Optional",
+            "Adds true two-wheeler routing and better place search. Mapbox alone is enough to ride.",
+            listOf("Create a project at console.cloud.google.com", "Enable Routes API and Places API (New)",
+                "Credentials, then Create credentials, then API key", "Paste the key below"),
+            "https://console.cloud.google.com/apis/credentials")
+        "supabase" -> Info("Group ride server", "Optional",
+            "Shares live location with friends on a group ride. Everyone in the group can use the same two values.",
+            listOf("Create a free project at supabase.com", "Project Settings, then API",
+                "Copy the Project URL and the anon public key", "Paste both below"),
+            "https://supabase.com/dashboard")
+        else -> Info("Mapbox", "Recommended",
+            "Turns on routing and place search. Without this (or a Google key) routes fall back to a straight line.",
+            listOf("Create a free account at account.mapbox.com", "Open Tokens and copy the Default public token (starts with pk.)",
+                "Paste it below"),
+            "https://account.mapbox.com/access-tokens/")
+    }
+
+    SSheet(onDismiss) {
+        SheetHead(info.title, null, onDismiss)
+        Spacer(Modifier.height(10.dp))
+        Text(info.tag, color = if (info.tag == "Recommended") Ink else MaterialTheme.colorScheme.onSurface, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, fontFamily = AppFont,
+            modifier = Modifier.clip(CircleShape).background(if (info.tag == "Recommended") Lime else MaterialTheme.colorScheme.surfaceContainerHigh)
+                .then(if (info.tag == "Recommended") Modifier.border(1.dp, Ink, CircleShape) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 5.dp))
+        Text(info.why, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = AppFont,
+            modifier = Modifier.padding(top = 10.dp))
+
+        Spacer(Modifier.height(14.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = 6.dp)) {
+            info.steps.forEachIndexed { i, step ->
+                Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(24.dp).clip(CircleShape).background(Ink)) {
+                        Text("${i + 1}", color = OnInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(step, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.5.sp, lineHeight = 19.sp, fontFamily = AppFont,
+                        modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+        }
+        SmallChipRow(OpenDashIcons.Share, "Open console") {
+            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(info.url))) }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        when (kind) {
+            "google" -> { FieldLabel("API key"); InputBox(google, { google = it.trim() }, "AIza…") }
+            "supabase" -> {
+                FieldLabel("Project URL"); InputBox(supaUrl, { supaUrl = it.trim() }, "https://…supabase.co")
+                Spacer(Modifier.height(12.dp))
+                FieldLabel("Anon public key"); InputBox(supaKey, { supaKey = it.trim() }, "eyJ…")
+            }
+            else -> { FieldLabel("Access token"); InputBox(mapbox, { mapbox = it.trim() }, "pk.…") }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        LimePill("Save", OpenDashIcons.Check, Modifier.fillMaxWidth(), fill = true) {
+            com.example.opendash.data.ApiKeys.save(com.example.opendash.data.ApiKeys.Values(google, mapbox, supaUrl, supaKey))
+            android.widget.Toast.makeText(ctx, "${info.title} saved", android.widget.Toast.LENGTH_SHORT).show()
+            onDismiss()
+        }
+    }
+}
+
+@Composable
+private fun SmallChipRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(Modifier.padding(top = 10.dp)) { SmallChip(icon, label, onClick) }
+}
+
+// ── Help / Terms / License ──────────────────────────────────────────────────
+
+@Composable
 private fun MoreInformationPage(page: MorePage, onBack: () -> Unit) {
-    val sections = when (page) {
-        MorePage.HELP -> listOf(
-            "Connect to Tripper Dash" to "Turn on the bike, choose Connect to dash, select the RE_* network, and confirm the exact SSID before it is saved.",
-            "Navigation" to "Share a destination from Google Maps, review the route, start navigation, and connect the dash. Active navigation keeps its existing projection behavior.",
-            "Dash wallpaper" to "Add up to five images, GIFs, or MP4 videos. Video playback is capped at 8 fps. Crop with the display guide, then use joystick left/right while the dash is idle.",
-            "Media and calls" to "Grant notification access for now-playing and caller cards. Grant call-control permission separately to answer with UP and reject or end with DOWN.",
-        )
+    // Help is steps; Terms / License stay short paragraphs.
+    val help = listOf(
+        Triple(OpenDashIcons.Wifi, "Connect to the Tripper Dash", listOf(
+            "Turn the bike on", "Tap Connect dash on Home", "Pick the RE_ network and confirm its name")),
+        Triple(OpenDashIcons.Navi, "Navigate", listOf(
+            "Share a place from Google Maps, or search in Navigate", "Check the route, then send it to the dash",
+            "Lock the phone. The dash keeps showing the map")),
+        Triple(OpenDashIcons.Gauge, "Joystick", listOf(
+            "Left / right: switch wallpaper while idle", "Up: answer a phone call", "Down: reject or end a call")),
+        Triple(OpenDashIcons.Bell, "Media and calls", listOf(
+            "Allow notification access for now playing and callers", "Allow call control to answer with the joystick")),
+    )
+    val paras = when (page) {
         MorePage.TERMS -> listOf(
-            "Independent project" to "OpenDash is independent and community-built. The Tripper protocol is unofficial and reverse-engineered.",
-            "Ride responsibly" to "Configure the app before riding. Do not interact with the phone in motion, and always follow local laws and road conditions.",
-            "No warranty" to "The software is provided without warranty. Compatibility can vary by Android device, vehicle firmware, and connected applications.",
+            "Independent project" to "OpenDash is independent and community built. The Tripper protocol is unofficial and reverse engineered.",
+            "Ride responsibly" to "Set things up before you ride. Don't use the phone while moving, and follow local laws and road conditions.",
+            "No warranty" to "Provided without warranty. Compatibility varies by phone, dash firmware and connected apps.",
+        )
+        MorePage.PRIVACY -> listOf(
+            "Stored on this phone" to "Bikes, maintenance, expenses, fuel, rides, trails and saved places live in a local database on the phone.",
+            "Sync, only if you sign in" to "When Firebase sync is set up and you sign in, a copy of that data goes to your own Firebase account so another phone can restore it. Without sign in nothing is uploaded.",
+            "Maps and search" to "Place searches and the start and end of a route are sent to Google Maps or Mapbox, whichever key you set, to get results and directions. Map tiles come from OpenFreeMap.",
+            "Group ride, only while on" to "When you start or join a group ride, your live location is shared with that group through the group ride server you configured. It stops when you leave the ride.",
+            "Notifications and calls" to "Now playing and caller names are read on the phone only to show them on the dash. They are not saved or sent anywhere.",
+            "No tracking" to "No ads, no analytics, no crash reporting. OpenDash has no server of its own.",
         )
         MorePage.LICENSE -> listOf(
             "OpenDash" to "Distributed under the license included with the source repository.",
-            "Open-source components" to "OpenDash uses Kotlin, Jetpack Compose, MapLibre, OpenFreeMap, OSRM, AndroidX, and other libraries under their respective licenses.",
+            "Open source parts" to "Kotlin, Jetpack Compose, MapLibre, OpenFreeMap, AndroidX, Phosphor Icons, Instrument Sans and other libraries under their own licenses.",
             "Source" to "github.com/subtlesayak/open-dash",
         )
         else -> emptyList()
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(18.dp)
-            .padding(bottom = 24.dp),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState())
+            .statusBarsPadding().padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 190.dp),
     ) {
-        ScreenHeader(title = page.title, onBack = onBack)
-        sections.forEach { (title, body) ->
-            SettingsGroup(modifier = Modifier.padding(bottom = 12.dp), padding = 16.dp) {
-                Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily)
-                Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RoundIcon(OpenDashIcons.ChevronLeft, "Back", onClick = onBack)
+            Spacer(Modifier.width(12.dp))
+            Text(page.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                fontFamily = AppFont, letterSpacing = (-0.5).sp)
+        }
+        Spacer(Modifier.height(16.dp))
+        if (page == MorePage.HELP) {
+            help.forEach { (icon, title, steps) ->
+                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    steps.forEachIndexed { i, s ->
+                        Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(top = 6.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(22.dp).clip(CircleShape).background(Ink)) {
+                                Text("${i + 1}", color = OnInk, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(s, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, lineHeight = 19.sp, fontFamily = AppFont,
+                                modifier = Modifier.padding(top = 1.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            paras.forEach { (title, body) ->
+                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp)) {
+                    Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                    Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 19.sp, fontFamily = AppFont,
+                        modifier = Modifier.padding(top = 6.dp))
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun SectionLabel(label: String) {
-    Text(
-        label,
-        color = MaterialTheme.colorScheme.primary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFamily = GeistFamily,
-        modifier = Modifier.padding(top = 22.dp, bottom = 9.dp, start = 2.dp),
-    )
-}
-
-@Composable
-private fun SettingRow(
-    icon: ImageVector,
-    title: String,
-    sub: String? = null,
-    control: @Composable () -> Unit,
-    last: Boolean = false,
-    onClick: (() -> Unit)? = null,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 12.dp, vertical = 13.dp),
-    ) {
-        SettingsIconBubble(icon, modifier = Modifier.size(42.dp))
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily)
-            if (sub != null) Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        control()
     }
 }
 
@@ -947,12 +797,12 @@ private fun DashCropPreview(
     modifier: Modifier = Modifier,
     showGuide: Boolean = true,
 ) {
-    val guideColor = Gold
+    val guideColor = Ink
     Canvas(
         modifier = modifier
             .aspectRatio(526f / 300f)
             .clip(RoundedCornerShape(20.dp))
-            .background(Bg0),
+            .background(InkCard),
     ) {
         if (fit == DashWallpaperFit.CROP) {
             val srcRatio = image.width.toFloat() / image.height.toFloat()
@@ -993,9 +843,9 @@ private fun DashCropPreview(
                 dstSize = IntSize(drawW, drawH),
             )
         }
-        if (showGuide) {
-            drawDashVisibilityGuide(guideColor)
-        }
+        // Show it the way the dash does: only the visible dome keeps the image, the rest is
+        // the dash's dark bezel. Same geometry as the old guide line, so crop maths is unchanged.
+        if (showGuide) drawDashMask()
     }
 }
 
@@ -1011,6 +861,24 @@ private fun String.toWallpaperFit(): DashWallpaperFit = when (this) {
     else -> DashWallpaperFit.CROP
 }
 
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDashMask() {
+    val l = size.width * 0.02f
+    val r = size.width * 0.98f
+    val oval = androidx.compose.ui.geometry.Rect(l, 0f, r, size.height * 1.78f)
+    val dome = androidx.compose.ui.graphics.Path().apply {
+        arcTo(oval, 180f, 180f, forceMoveTo = true)
+        lineTo(r, size.height); lineTo(l, size.height); close()
+    }
+    val outside = androidx.compose.ui.graphics.Path().apply {
+        fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+        addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+        addPath(dome)
+    }
+    drawPath(outside, InkCard)
+    drawPath(dome, OnInk.copy(alpha = 0.25f), style = Stroke(width = 1.dp.toPx()))
+}
+
+@Suppress("unused")
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDashVisibilityGuide(
     accent: androidx.compose.ui.graphics.Color,
 ) {
@@ -1037,191 +905,3 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDashVisibilityG
     )
 }
 
-// ── API Keys (bring-your-own, no rebuild needed) ─────────────────────────────
-
-/** One expandable block per provider: status line, setup guide, console link, and the
- *  key field(s). Values persist via [com.example.opendash.data.ApiKeys] and take effect
- *  immediately — user keys override any baked-in build defaults. */
-@Composable
-private fun ApiKeysGroup() {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val user by com.example.opendash.data.ApiKeys.user.collectAsState()
-    var expanded by remember { mutableStateOf<String?>(null) }
-    var google by remember(user.googleMaps) { mutableStateOf(user.googleMaps) }
-    var mapbox by remember(user.mapbox) { mutableStateOf(user.mapbox) }
-    var supaUrl by remember(user.supabaseUrl) { mutableStateOf(user.supabaseUrl) }
-    var supaKey by remember(user.supabaseAnon) { mutableStateOf(user.supabaseAnon) }
-
-    fun saveAll() {
-        com.example.opendash.data.ApiKeys.save(
-            com.example.opendash.data.ApiKeys.Values(google, mapbox, supaUrl, supaKey)
-        )
-        android.widget.Toast.makeText(ctx, "API keys saved", android.widget.Toast.LENGTH_SHORT).show()
-    }
-
-    fun status(userValue: String, prefKey: String): String = when {
-        userValue.isNotBlank() -> "Your key is active"
-        com.example.opendash.data.ApiKeys.hasBuildDefault(prefKey) -> "Using built-in key"
-        else -> "Not set"
-    }
-
-    SettingsGroup(padding = 6.dp) {
-        ApiKeyBlock(
-            icon = OpenDashIcons.Navi,
-            title = "Google Maps",
-            status = status(user.googleMaps, com.example.opendash.data.ApiKeys.KEY_GOOGLE),
-            open = expanded == "google",
-            onToggle = { expanded = if (expanded == "google") null else "google" },
-            guide = "NOT MANDATORY — advanced setup, skip if unsure. The Mapbox token below " +
-                "covers routing and search on its own. A Google key only upgrades routing " +
-                "to the true two-wheeler profile and improves search results.\n" +
-                "1. Go to console.cloud.google.com and create a project\n" +
-                "2. Enable \"Routes API\" and \"Places API (New)\"\n" +
-                "3. Credentials → Create credentials → API key\n" +
-                "4. Paste the key below",
-            consoleUrl = "https://console.cloud.google.com/apis/credentials",
-            onSave = ::saveAll,
-        ) {
-            ApiKeyField("Google Maps API key", google) { google = it }
-        }
-        SettingsDivider(Modifier.padding(horizontal = 6.dp))
-        ApiKeyBlock(
-            icon = OpenDashIcons.Layers,
-            title = "Mapbox",
-            status = status(user.mapbox, com.example.opendash.data.ApiKeys.KEY_MAPBOX),
-            open = expanded == "mapbox",
-            onToggle = { expanded = if (expanded == "mapbox") null else "mapbox" },
-            guide = "RECOMMENDED — this is the easy one, and without it (or a Google key) " +
-                "turn-by-turn routing won't work. Takes ~2 minutes:\n" +
-                "1. Create a free account at account.mapbox.com\n" +
-                "2. Tokens → copy your Default public token (starts with pk.)\n" +
-                "3. Paste it below",
-            consoleUrl = "https://account.mapbox.com/access-tokens/",
-            onSave = ::saveAll,
-        ) {
-            ApiKeyField("Mapbox access token (pk.…)", mapbox) { mapbox = it }
-        }
-        SettingsDivider(Modifier.padding(horizontal = 6.dp))
-        ApiKeyBlock(
-            icon = OpenDashIcons.GroupRide,
-            title = "Supabase (Group Ride)",
-            status = status(
-                if (user.supabaseUrl.isNotBlank() && user.supabaseAnon.isNotBlank()) "set" else "",
-                com.example.opendash.data.ApiKeys.KEY_SUPABASE_URL,
-            ),
-            open = expanded == "supabase",
-            onToggle = { expanded = if (expanded == "supabase") null else "supabase" },
-            guide = "Live location sharing for group rides.\n" +
-                "1. Create a free project at supabase.com\n" +
-                "2. Project Settings → API → copy the Project URL and the anon public key\n" +
-                "3. Paste both below\n\n" +
-                "Riding with friends? Everyone can use the SAME two values — the anon key " +
-                "is a shareable client key, so just send it to your group along with the " +
-                "ride code (WhatsApp is fine).",
-            consoleUrl = "https://supabase.com/dashboard",
-            onSave = ::saveAll,
-            last = true,
-        ) {
-            ApiKeyField("Project URL (https://…supabase.co)", supaUrl) { supaUrl = it }
-            Spacer(Modifier.height(8.dp))
-            ApiKeyField("anon public key (eyJ…)", supaKey) { supaKey = it }
-        }
-    }
-}
-
-@Composable
-private fun ApiKeyBlock(
-    icon: ImageVector,
-    title: String,
-    status: String,
-    open: Boolean,
-    onToggle: () -> Unit,
-    guide: String,
-    consoleUrl: String,
-    onSave: () -> Unit,
-    last: Boolean = false,
-    fields: @Composable ColumnScope.() -> Unit,
-) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .clickable { onToggle() }
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-        ) {
-            SettingsIconBubble(icon)
-            Spacer(Modifier.width(13.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily)
-                Text(
-                    status,
-                    color = if (status == "Not set") MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.primary,
-                    fontSize = 12.sp, fontFamily = GeistFamily,
-                )
-            }
-            Icon(
-                OpenDashIcons.ChevronRight, null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        if (open) {
-            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
-                Text(
-                    guide,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.5.sp, fontFamily = GeistFamily, lineHeight = 18.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Open console ↗",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            runCatching {
-                                ctx.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(consoleUrl),
-                                    )
-                                )
-                            }
-                        }
-                        .padding(4.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-                fields()
-                Spacer(Modifier.height(12.dp))
-                com.example.opendash.ui.components.OpenDashBtn(
-                    "Save keys",
-                    onClick = onSave,
-                    variant = com.example.opendash.ui.components.BtnVariant.Primary,
-                    size = com.example.opendash.ui.components.BtnSize.Sm,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-        if (!last && !open) Unit
-    }
-}
-
-@Composable
-private fun ApiKeyField(label: String, value: String, onChange: (String) -> Unit) {
-    androidx.compose.material3.OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label, fontFamily = GeistFamily, fontSize = 12.sp) },
-        singleLine = true,
-        textStyle = androidx.compose.ui.text.TextStyle(
-            fontFamily = GeistMonoFamily, fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    )
-}

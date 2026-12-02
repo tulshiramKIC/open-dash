@@ -86,12 +86,21 @@ class SyncRepository private constructor(context: Context) {
     }
     fun deleteFuel(f: FuelFillup) { db.deleteFuelBySid(f.sid); userDoc()?.collection("fuel")?.document(f.sid)?.delete(); bump() }
 
+    /**
+     * Add an expense. A Fuel expense with [fuelLitres] and [odometerKm] also writes a
+     * fill-up with the SAME sid, so km/l, cost per km and the odometer update, and
+     * deleting the expense deletes its fill-up.
+     */
     fun addExpense(
         category: String,
         amount: Double,
         note: String,
         dateMs: Long = System.currentTimeMillis(),
         vehicleId: String = VehicleStore.activeVehicleId.value,
+        trip: String = "",
+        fuelLitres: Double? = null,
+        odometerKm: Int? = null,
+        station: String = "",
     ) {
         val e = Expense(
             sid = OpenDashDb.newSid(),
@@ -100,10 +109,23 @@ class SyncRepository private constructor(context: Context) {
             amount = amount,
             note = note,
             vehicleId = vehicleId,
+            trip = trip.trim(),
         )
-        db.upsertExpense(e); pushExpense(e); bump()
+        db.upsertExpense(e); pushExpense(e)
+        if (category == "Fuel" && fuelLitres != null && fuelLitres > 0 && odometerKm != null && odometerKm > 0) {
+            val f = FuelFillup(sid = e.sid, dateMs = dateMs, litres = fuelLitres, cost = amount,
+                odometerKm = odometerKm, location = station, vehicleId = vehicleId)
+            db.upsertFuel(f); pushFuel(f)
+            if (odometerKm > db.odometer(vehicleId)) { db.setOdometer(odometerKm, vehicleId); pushOdometer(odometerKm, vehicleId) }
+        }
+        bump()
     }
-    fun deleteExpense(e: Expense) { db.deleteExpenseBySid(e.sid); userDoc()?.collection("expenses")?.document(e.sid)?.delete(); bump() }
+    fun deleteExpense(e: Expense) {
+        db.deleteExpenseBySid(e.sid); userDoc()?.collection("expenses")?.document(e.sid)?.delete()
+        // Linked fill-up (same sid) if this was a fuel expense.
+        if (e.category == "Fuel" && db.deleteFuelBySid(e.sid) > 0) userDoc()?.collection("fuel")?.document(e.sid)?.delete()
+        bump()
+    }
 
     fun addMaintenance(
         name: String,
@@ -164,7 +186,7 @@ class SyncRepository private constructor(context: Context) {
     private fun pushExpense(e: Expense) {
         userDoc()?.collection("expenses")?.document(e.sid)?.set(
             mapOf("dateMs" to e.dateMs, "category" to e.category, "amount" to e.amount,
-                "note" to e.note, "vehicleId" to e.vehicleId))
+                "note" to e.note, "vehicleId" to e.vehicleId, "trip" to e.trip))
     }
     private fun pushSaved(s: SavedLocation) {
         userDoc()?.collection("saved")?.document(s.sid)?.set(
@@ -209,7 +231,8 @@ class SyncRepository private constructor(context: Context) {
                 category = doc.getString("category") ?: "Others",
                 amount = doc.getDouble("amount") ?: 0.0,
                 note = doc.getString("note") ?: "",
-                vehicleId = doc.getString("vehicleId") ?: VehicleStore.DEFAULT_VEHICLE_ID)) },
+                vehicleId = doc.getString("vehicleId") ?: VehicleStore.DEFAULT_VEHICLE_ID,
+                trip = doc.getString("trip") ?: "")) },
             remove = { db.deleteExpenseBySid(it) })
 
         listen(u.collection("saved"),

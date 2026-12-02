@@ -133,8 +133,21 @@ class GarageViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteFuel(fill: FuelFillup) =
         viewModelScope.launch { withContext(Dispatchers.IO) { repo.deleteFuel(fill) } }
 
-    fun addExpense(category: String, amount: Double, note: String, dateMs: Long = System.currentTimeMillis()) =
-        viewModelScope.launch { withContext(Dispatchers.IO) { repo.addExpense(category, amount, note, dateMs) } }
+    fun addExpense(
+        category: String,
+        amount: Double,
+        note: String,
+        dateMs: Long = System.currentTimeMillis(),
+        trip: String = "",
+        fuelLitres: Double? = null,
+        odometerKm: Int? = null,
+        station: String = "",
+    ) = viewModelScope.launch {
+        withContext(Dispatchers.IO) {
+            repo.addExpense(category, amount, note, dateMs, trip = trip,
+                fuelLitres = fuelLitres, odometerKm = odometerKm, station = station)
+        }
+    }
 
     fun deleteExpense(expense: Expense) =
         viewModelScope.launch { withContext(Dispatchers.IO) { repo.deleteExpense(expense) } }

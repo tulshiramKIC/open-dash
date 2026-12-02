@@ -35,3 +35,4 @@ captures/
 
 # Local UI screenshots taken over ADB
 .ui-captures/
+tools/fakebike/runs/

@@ -50,7 +50,9 @@ class DashWifiManager(
 ) {
     companion object {
         private const val TAG              = "DashWifiManager"
-        private const val CONNECT_TIMEOUT  = 30_000  // ms — Android shows system dialog within this
+        // The first join shows Android's approval picker; a request that times out while it is
+        // open makes the rider's tap "stale" (ignored). Give a human time to approve.
+        private const val CONNECT_TIMEOUT  = 120_000  // ms
         private const val RECONNECT_DELAY  = 8_000L
         // Android returns this sentinel from WifiInfo.getSsid() when it can't read the SSID.
         private const val WifiManagerUnknownSsid = "<unknown ssid>"
@@ -158,7 +160,7 @@ class DashWifiManager(
             .setNetworkSpecifier(specBuilder.build())
             .build()
 
-        val cb = object : ConnectivityManager.NetworkCallback() {
+        val body = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 this@DashWifiManager.network = network
                 reconnectJob?.cancel()
@@ -225,6 +227,18 @@ class DashWifiManager(
                 if (wantConnected) scheduleReconnect()
             }
         }
+        // Android 12+ redacts the SSID in callbacks unless asked for it, and the dash's
+        // auth needs the exact SSID (first pairing by prefix). dash-nav passes this flag.
+        val cb: ConnectivityManager.NetworkCallback =
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+                object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                    override fun onAvailable(network: Network) = body.onAvailable(network)
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                        body.onCapabilitiesChanged(network, caps)
+                    override fun onUnavailable() = body.onUnavailable()
+                    override fun onLost(network: Network) = body.onLost(network)
+                }
+            else body
 
         networkCallback = cb
         try {

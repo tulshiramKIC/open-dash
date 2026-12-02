@@ -7,6 +7,7 @@ import android.graphics.Path
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,36 @@ fun rememberDeviceAzimuth(): State<Float> {
 // Free, keyless, redistributable vector basemap (look-first, per the distribution decision).
 // Shared with OfflineMaps so downloaded tile regions match what the live map requests.
 private const val STYLE_URL = com.example.opendash.data.OfflineMaps.MAP_STYLE_URL
+private const val STYLE_URL_DARK = "https://tiles.openfreemap.org/styles/dark"   // OpenFreeMap night style
+
+/** Online basemap: Google Maps' own map tiles (same look as the dash). Offline we fall back to
+ *  OpenFreeMap so downloaded offline areas keep working. Glyphs from OpenFreeMap so annotation
+ *  text still renders. */
+private const val GOOGLE_STYLE_JSON = """{"version":8,
+ "glyphs":"https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+ "sources":{"g":{"type":"raster","tiles":["https://mt1.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}"],"tileSize":256,"maxzoom":20}},
+ "layers":[{"id":"bg","type":"background","paint":{"background-color":"#E5E3DF"}},{"id":"g","type":"raster","source":"g"}]}"""
+
+/** True while the phone has a validated internet connection (updates live). */
+@Composable
+private fun rememberOnline(): Boolean {
+    val ctx = LocalContext.current
+    val cm = remember { ctx.getSystemService(android.net.ConnectivityManager::class.java) }
+    fun now() = runCatching {
+        cm.getNetworkCapabilities(cm.activeNetwork)
+            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }.getOrDefault(false)
+    var online by remember { mutableStateOf(now()) }
+    DisposableEffect(cm) {
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) { online = now() }
+            override fun onLost(n: android.net.Network) { online = now() }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        onDispose { runCatching { cm.unregisterNetworkCallback(cb) } }
+    }
+    return online
+}
 
 // Satellite imagery: Esri World Imagery raster tiles — also keyless (attribution required).
 // Satellite mode is a hybrid like Google's: the vector style loads as usual, and this
@@ -92,6 +123,8 @@ private const val RIDER_ICON = "rider-bike"
 private const val CHEVRON_ICON = "rider-chevron"
 private const val DOT_ICON = "rider-dot"
 private const val DOT_BEAM_ICON = "rider-dot-beam"
+private const val RIDER_SRC = "od-rider-src"
+private const val RIDER_LAYER = "od-rider-layer"
 private const val DEST_ICON = "dest-pin"
 private const val STOP_ICON = "stop-pin"
 private const val TRAIL_START_ICON = "trail-start-pin"
@@ -143,6 +176,9 @@ fun OpenDashMap(
     satellite: Boolean = false,
     compassBottomMarginDp: Int = 16,
     zoom: Double? = null,
+    /** Visible-area insets for "fit route" (dp): space taken by overlays above/below the map. */
+    fitTopDp: Int = 0,
+    fitBottomDp: Int = 0,
     followMode: Boolean = true,
     /** Hide the ⓘ attribution button (dash preview — chrome-free like the real dash). */
     showAttribution: Boolean = true,
@@ -150,6 +186,14 @@ fun OpenDashMap(
     riderIconScale: Float = 1f,
     /** Place the rider low in the viewport so more map ahead is visible (nav follow mode). */
     cameraAheadOffset: Boolean = false,
+    /** Nav follow tilt (deg); 0 for a flat north-up view. */
+    navTiltDeg: Double = NAV_TILT,
+    /** Extra bottom inset (dp) so the rider stays above bottom overlays. */
+    cameraBottomPadDp: Float = 0f,
+    /** On-map turn label at the next turn: white pill with arrow + road name. */
+    maneuverPoint: Pair<Double, Double>? = null,
+    maneuverType: com.example.opendash.dash.nav.ManeuverType? = null,
+    maneuverText: String? = null,
     /** Overrides the MARKER arrow direction only (camera keeps [riderBearing]). Pass the
      *  device compass azimuth while stationary for the Google-blue-dot effect. */
     markerBearing: Float? = null,
@@ -170,6 +214,11 @@ fun OpenDashMap(
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var lineMgr by remember { mutableStateOf<LineManager?>(null) }
     var symbolMgr by remember { mutableStateOf<SymbolManager?>(null) }
+    // Rider gets its own manager and one symbol that is MOVED on each fix (never deleted
+    // and re-created), so symbol fade can't leave a ghost dot behind the live one.
+    var riderMgr by remember { mutableStateOf<SymbolManager?>(null) }
+    var riderSym by remember { mutableStateOf<org.maplibre.android.plugins.annotation.Symbol?>(null) }
+    var styleGen by remember { mutableStateOf(0) }
     var styleReady by remember { mutableStateOf(false) }
     var destroyed by remember { mutableStateOf(false) }
 
@@ -226,33 +275,32 @@ fun OpenDashMap(
             m.addOnMapClickListener { point ->
                 val routes = routesRef.value
                 if (routes.size <= 1) return@addOnMapClickListener false
+                // Hit-test in screen pixels so it works at any zoom (a metre threshold is
+                // a few pixels when zoomed out to a region). Nearest line within ~40 dp wins;
+                // that zone also covers the duration bubble sitting on the line.
+                val proj = m.projection
+                val tapPx = proj.toScreenLocation(point)
+                val slop = 40f * context.resources.displayMetrics.density
                 var best = -1
-                var bestD = Double.MAX_VALUE
-                val tap = GeoPoint(point.latitude, point.longitude)
-                
-                // Prioritize checking if the click is near the midpoint (bubble) of any route
+                var bestD = Float.MAX_VALUE
                 routes.forEachIndexed { i, geo ->
-                    if (geo.size >= 2) {
-                        val mid = geo[geo.size / 2]
-                        val distToMid = GeoPoint.distMeters(tap, mid)
-                        if (distToMid < 75.0) { // tapped on or very close to the bubble
-                            best = i
-                            bestD = distToMid
-                        }
+                    if (geo.size < 2) return@forEachIndexed
+                    val step = (geo.size / 400).coerceAtLeast(1)
+                    var prev = proj.toScreenLocation(LatLng(geo[0].lat, geo[0].lng))
+                    var idx = step
+                    while (idx < geo.size + step - 1) {
+                        val g = geo[minOf(idx, geo.size - 1)]
+                        val cur = proj.toScreenLocation(LatLng(g.lat, g.lng))
+                        val dx = cur.x - prev.x; val dy = cur.y - prev.y
+                        val len2 = dx * dx + dy * dy
+                        val t = if (len2 == 0f) 0f else (((tapPx.x - prev.x) * dx + (tapPx.y - prev.y) * dy) / len2).coerceIn(0f, 1f)
+                        val ex = prev.x + t * dx - tapPx.x; val ey = prev.y + t * dy - tapPx.y
+                        val d = kotlin.math.sqrt(ex * ex + ey * ey)
+                        if (d < bestD) { bestD = d; best = i }
+                        prev = cur; idx += step
                     }
                 }
-                
-                if (best == -1) {
-                    // Fallback to checking line distance
-                    routes.forEachIndexed { i, geo ->
-                        val step = (geo.size / 200).coerceAtLeast(1)
-                        for (idx in geo.indices step step) {
-                            val dd = GeoPoint.distMeters(tap, geo[idx])
-                            if (dd < bestD) { bestD = dd; best = i }
-                        }
-                    }
-                }
-                if (best >= 0 && bestD < 500.0) { selectCb.value(best); true } else false
+                if (best >= 0 && bestD < slop) { selectCb.value(best); true } else false
             }
             map = m
         }
@@ -260,16 +308,45 @@ fun OpenDashMap(
 
     // (Re)apply the basemap style — runs on first map-ready and on satellite toggle.
     // Annotation managers are bound to a style, so they're rebuilt on every swap.
-    LaunchedEffect(map, satellite) {
+    val online = rememberOnline()
+    // Map look: Settings → Map (Auto by sunrise/sunset, Day, Night). Auto re-checks each minute.
+    val mapMode by com.example.opendash.data.NavSettings.mapMode.collectAsState()
+    var clockTick by remember { mutableStateOf(0L) }
+    LaunchedEffect(mapMode) { while (mapMode == 0) { clockTick = System.currentTimeMillis(); kotlinx.coroutines.delay(60_000) } }
+    val dark = when (mapMode) {
+        1 -> false; 2 -> true
+        else -> remember(clockTick, riderLat == null) { com.example.opendash.data.NavSettings.isNight(riderLat, riderLng) }
+    }
+    val googleOn by com.example.opendash.data.NavSettings.googleMaps.collectAsState()
+    LaunchedEffect(map, satellite, online, dark, googleOn) {
         val m = map ?: return@LaunchedEffect
         styleReady = false
         runCatching { lineMgr?.onDestroy() }
         runCatching { symbolMgr?.onDestroy() }
-        lineMgr = null; symbolMgr = null
-        m.setStyle(Style.Builder().fromUri(STYLE_URL)) { style ->
-            if (destroyed) return@setStyle
-            if (satellite) addSatelliteImagery(style)
-            disable3dBuildings(style)
+        runCatching { riderMgr?.onDestroy() }
+        lineMgr = null; symbolMgr = null; riderMgr = null; riderSym = null
+        val gen = ++styleGen
+        // OpenFreeMap vector tiles stop at z14; past ~z17 MapLibre only stretches simplified
+        // road shapes, so roads drift off the (exact) route line. Satellite has real z19.
+        val google = online && googleOn   // Google map / hybrid satellite, if enabled in Settings
+        m.setMaxZoomPreference(if (satellite || google) 19.0 else 17.0)
+        val googleJson = when {
+            satellite -> GOOGLE_STYLE_JSON.replace("lyrs=m", "lyrs=y")
+            // Night: Google has no dark tiles, so invert brightness and rotate hue 180°
+            // (roads go dark-grey, water/parks keep their tint) — Google-night-like look.
+            dark -> GOOGLE_STYLE_JSON   // Google's own night tiles (apistyle)
+                .replace("\"background-color\":\"#E5E3DF\"", "\"background-color\":\"#242f3e\"")
+                .replace("&z={z}", "&z={z}&apistyle=" + com.example.opendash.data.NavSettings.GOOGLE_NIGHT_APISTYLE)
+            else -> GOOGLE_STYLE_JSON
+        }
+        val builder = if (google) Style.Builder().fromJson(googleJson) else Style.Builder().fromUri(STYLE_URL)
+        m.setStyle(builder) { style ->
+            // A superseded setStyle can still call back; building managers for it left an
+            // orphan rider marker frozen where navigation started.
+            if (destroyed || gen != styleGen) return@setStyle
+            if (satellite && !google) addSatelliteImagery(style)
+            if (!google) disable3dBuildings(style)
+            if (!google && dark && !satellite) applyGoogleNight(style)
             style.addImage(RIDER_ICON, bikeMarkerBitmap(context))
             style.addImage(CHEVRON_ICON, chevronBitmap())
             style.addImage(DOT_ICON, riderDotBitmap())
@@ -282,16 +359,35 @@ fun OpenDashMap(
             symbolMgr = SymbolManager(mapView, m, style).apply {
                 iconAllowOverlap = true; iconIgnorePlacement = true
                 textAllowOverlap = true; textIgnorePlacement = true
-                // North-relative icon rotation: marker bearings are absolute degrees, so
-                // they stay correct whether the camera is north-up or heading-up.
-                iconRotationAlignment = org.maplibre.android.style.layers.Property.ICON_ROTATION_ALIGNMENT_MAP
+                // Labels and pins (route time capsules, destination, stops, group-ride pins)
+                // stay upright on screen however the map is rotated. Only the rider marker
+                // (its own manager below) turns with the map.
+                iconRotationAlignment = org.maplibre.android.style.layers.Property.ICON_ROTATION_ALIGNMENT_VIEWPORT
+                textRotationAlignment = org.maplibre.android.style.layers.Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT
+                // Tapping a duration bubble selects its route (bubbles carry the route index).
+                addClickListener { sym ->
+                    val idx = runCatching { sym.data?.asInt }.getOrNull()
+                    if (idx != null) { selectCb.value(idx); true } else false
+                }
             }
+            // Rider marker: one fixed-id source + layer, so there can never be two.
+            style.getLayer(RIDER_LAYER)?.let { style.removeLayer(it) }
+            style.getSource(RIDER_SRC)?.let { style.removeSource(it) }
+            style.addSource(org.maplibre.android.style.sources.GeoJsonSource(RIDER_SRC))
+            style.addLayer(SymbolLayer(RIDER_LAYER, RIDER_SRC).withProperties(
+                PropertyFactory.iconImage(org.maplibre.android.style.expressions.Expression.get("icon")),
+                PropertyFactory.iconRotate(org.maplibre.android.style.expressions.Expression.get("rot")),
+                PropertyFactory.iconSize(riderIconScale),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+                PropertyFactory.iconRotationAlignment(org.maplibre.android.style.layers.Property.ICON_ROTATION_ALIGNMENT_MAP),
+            ))
             styleReady = true
         }
     }
 
     // Redraw route + markers whenever the data or mode changes.
-    LaunchedEffect(styleReady, routePoints, routeCongestion, alternateRoutes, allRoutes, routeDurations, selectedRouteIndex, dest, stops, riderLat, riderLng, riderBearing, markerBearing, bikeMarker, navMode, recordedPoints, isCustomTrail, trailStart, showTravelledGrey, peers) {
+    LaunchedEffect(styleReady, maneuverPoint, maneuverType, maneuverText, routePoints, routeCongestion, alternateRoutes, allRoutes, routeDurations, selectedRouteIndex, dest, stops, riderLat, riderLng, riderBearing, markerBearing, bikeMarker, navMode, recordedPoints, isCustomTrail, trailStart, showTravelledGrey, peers) {
         if (destroyed) return@LaunchedEffect
         val style = map?.style ?: return@LaunchedEffect
         val lm = lineMgr ?: return@LaunchedEffect
@@ -392,18 +488,26 @@ fun OpenDashMap(
             allRoutes.forEachIndexed { i, geo ->
                 if (geo.size >= 2) {
                     val durationText = routeDurations.getOrNull(i)
-                    if (durationText != null) {
-                        val midPoint = geo[geo.size / 2]
+                    if (!durationText.isNullOrBlank()) {
+                        val (midPoint, nearest) = labelPoint(geo, allRoutes.filterIndexed { j, _ -> j != i })
                         val isSelected = (i == selectedRouteIndex)
-                        val bubbleBitmap = durationBubbleBitmap(context, durationText, isSelected)
-                        val iconId = "bubble_${i}_${isSelected}"
+                        // Body goes away from the closest other route (Google-style callout):
+                        // north of it -> above, east of it -> right. Tail tip sits on the line.
+                        val above = nearest == null || midPoint.lat >= nearest.lat
+                        val right = nearest == null || midPoint.lng >= nearest.lng
+                        val corner = when { above && right -> 0; above -> 1; right -> 2; else -> 3 }
+                        val anchor = arrayOf("bottom-left", "bottom-right", "top-left", "top-right")[corner]
+                        val bubbleBitmap = durationBubbleBitmap(context, durationText, isSelected, corner)
+                        val iconId = "bubble_${i}_${isSelected}_${corner}_${durationText.hashCode()}"
                         style.addImage(iconId, bubbleBitmap)
                         sm.create(
                             SymbolOptions()
                                 .withLatLng(LatLng(midPoint.lat, midPoint.lng))
                                 .withIconImage(iconId)
                                 .withIconSize(1.0f)
+                                .withIconAnchor(anchor)
                                 .withSymbolSortKey(if (isSelected) 10f else 1f)
+                                .withData(com.google.gson.JsonPrimitive(i))
                         )
                     }
                 }
@@ -459,25 +563,31 @@ fun OpenDashMap(
                     .withIconImage(TRAIL_START_ICON).withIconSize(1.1f)
             )
         }
-        dest?.let { sm.create(SymbolOptions().withLatLng(LatLng(it.first, it.second)).withIconImage(DEST_ICON).withIconSize(1.1f)) }
+        dest?.let { sm.create(SymbolOptions().withLatLng(LatLng(it.first, it.second)).withIconImage(DEST_ICON).withIconSize(0.9f).withIconAnchor("bottom")) }
         stops.forEach { pt ->
             sm.create(
                 SymbolOptions().withLatLng(LatLng(pt.lat, pt.lng))
                     .withIconImage(STOP_ICON).withIconSize(1.1f)
             )
         }
-        if (riderLat != null && riderLng != null) {
-            // Nav: heading chevron. Otherwise: Google-style "you are here" blue dot.
-            if (navMode) sm.create(
-                SymbolOptions().withLatLng(LatLng(riderLat, riderLng))
-                    .withIconImage(if (bikeMarker) RIDER_ICON else CHEVRON_ICON)
-                    .withIconRotate(markerBearing ?: riderBearing)
-                    .withIconSize(riderIconScale)
-            ) else sm.create(
-                SymbolOptions().withLatLng(LatLng(riderLat, riderLng))
-                    .withIconImage(if (markerBearing != null) DOT_BEAM_ICON else DOT_ICON)
-                    .withIconRotate(markerBearing ?: 0f)
-                    .withIconSize(riderIconScale)
+        if (maneuverPoint != null && maneuverType != null && maneuverType != com.example.opendash.dash.nav.ManeuverType.ARRIVE) {
+            val road = maneuverText?.substringAfter(" onto ", "")?.ifBlank { null }
+                ?: maneuverText?.substringAfter(" on ", "")?.ifBlank { null } ?: ""
+            val arrow = when (maneuverType) {
+                com.example.opendash.dash.nav.ManeuverType.TURN_LEFT, com.example.opendash.dash.nav.ManeuverType.SHARP_LEFT -> "\u21B0"
+                com.example.opendash.dash.nav.ManeuverType.TURN_RIGHT, com.example.opendash.dash.nav.ManeuverType.SHARP_RIGHT -> "\u21B1"
+                com.example.opendash.dash.nav.ManeuverType.SLIGHT_LEFT -> "\u2196"
+                com.example.opendash.dash.nav.ManeuverType.SLIGHT_RIGHT -> "\u2197"
+                com.example.opendash.dash.nav.ManeuverType.UTURN -> "\u21BA"
+                com.example.opendash.dash.nav.ManeuverType.ROUNDABOUT -> "\u27F3"
+                else -> "\u2191"
+            }
+            val label = (arrow + "  " + road.take(22)).trim()
+            val id = "turn_${label.hashCode()}"
+            if (style.getImage(id) == null) style.addImage(id, durationBubbleBitmap(context, label, selected = false, corner = 0))
+            sm.create(
+                SymbolOptions().withLatLng(LatLng(maneuverPoint.first, maneuverPoint.second))
+                    .withIconImage(id).withIconAnchor("bottom-left").withSymbolSortKey(20f)
             )
         }
 
@@ -514,20 +624,38 @@ fun OpenDashMap(
         }
     }
 
+    // Rider marker: move the single feature in the fixed rider source.
+    LaunchedEffect(styleReady, riderLat, riderLng, riderBearing, markerBearing, bikeMarker, navMode) {
+        if (destroyed || !styleReady) return@LaunchedEffect
+        val src = map?.style?.getSourceAs<org.maplibre.android.style.sources.GeoJsonSource>(RIDER_SRC) ?: return@LaunchedEffect
+        if (riderLat == null || riderLng == null) {
+            src.setGeoJson(org.maplibre.geojson.FeatureCollection.fromFeatures(emptyList()))
+            return@LaunchedEffect
+        }
+        val icon = if (navMode) CHEVRON_ICON   // always the blue arrow (bike marker removed)
+            else if (markerBearing != null) DOT_BEAM_ICON else DOT_ICON
+        val rot = if (navMode) (markerBearing ?: riderBearing) else (markerBearing ?: 0f)
+        val f = org.maplibre.geojson.Feature.fromGeometry(org.maplibre.geojson.Point.fromLngLat(riderLng, riderLat))
+        f.addStringProperty("icon", icon)
+        f.addNumberProperty("rot", rot)
+        src.setGeoJson(f)
+    }
+
     // Camera control. In fitRoute (preview) mode, moves are one-shot per target — the
     // rider dot updates every GPS fix and continuously re-centering would fight panning.
     var camKey by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(styleReady, riderLat, riderLng, riderBearing, navMode, fitRoute, routePoints.size, dest, zoom, followMode) {
+    LaunchedEffect(styleReady, riderLat, riderLng, riderBearing, navMode, fitRoute, routePoints.size, dest, zoom, followMode, fitTopDp, fitBottomDp, allRoutes.size) {
         if (destroyed) return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
         if (!styleReady) return@LaunchedEffect
         when {
             fitRoute && routePoints.size >= 2 -> {
-                val key = "route:${routePoints.size}:${routePoints.first().lat}:${routePoints.last().lat}:${riderLat != null && riderLng != null}"
+                val key = "$recenterKey:$fitTopDp:$fitBottomDp:route:${routePoints.size}:${routePoints.first().lat}:${routePoints.last().lat}:${riderLat != null && riderLng != null}"
                 if (camKey != key) {
                     camKey = key
                     val b = LatLngBounds.Builder()
                     routePoints.forEach { b.include(LatLng(it.lat, it.lng)) }
+                    allRoutes.forEach { g -> g.forEach { b.include(LatLng(it.lat, it.lng)) } }
                     if (riderLat != null && riderLng != null) {
                         b.include(LatLng(riderLat, riderLng))
                     }
@@ -535,10 +663,10 @@ fun OpenDashMap(
                         m.animateCamera(
                             CameraUpdateFactory.newLatLngBounds(
                                 b.build(),
-                                32,
-                                PREVIEW_TOP_PADDING,
-                                32,
-                                PREVIEW_BOTTOM_PADDING,
+                                (40 * context.resources.displayMetrics.density).toInt(),
+                                if (fitTopDp > 0) ((fitTopDp + 24) * context.resources.displayMetrics.density).toInt() else PREVIEW_TOP_PADDING,
+                                ((if (fitTopDp > 0) 80 else 40) * context.resources.displayMetrics.density).toInt(),
+                                if (fitBottomDp > 0) ((fitBottomDp + 24) * context.resources.displayMetrics.density).toInt() else PREVIEW_BOTTOM_PADDING,
                             )
                         )
                     }
@@ -546,7 +674,7 @@ fun OpenDashMap(
             }
             fitRoute && dest != null && riderLat != null && riderLng != null -> {
                 // Offline fit camera: show both current location and destination pin
-                val key = "rider-dest:${riderLat}:${riderLng}:${dest.first}:${dest.second}"
+                val key = "$recenterKey:$fitTopDp:$fitBottomDp:rider-dest:${riderLat}:${riderLng}:${dest.first}:${dest.second}"
                 if (camKey != key) {
                     camKey = key
                     val b = LatLngBounds.Builder()
@@ -556,10 +684,10 @@ fun OpenDashMap(
                         m.animateCamera(
                             CameraUpdateFactory.newLatLngBounds(
                                 b.build(),
-                                64,
-                                PREVIEW_TOP_PADDING,
-                                64,
-                                PREVIEW_BOTTOM_PADDING,
+                                (40 * context.resources.displayMetrics.density).toInt(),
+                                if (fitTopDp > 0) ((fitTopDp + 24) * context.resources.displayMetrics.density).toInt() else PREVIEW_TOP_PADDING,
+                                ((if (fitTopDp > 0) 80 else 40) * context.resources.displayMetrics.density).toInt(),
+                                if (fitBottomDp > 0) ((fitBottomDp + 24) * context.resources.displayMetrics.density).toInt() else PREVIEW_BOTTOM_PADDING,
                             )
                         )
                     }
@@ -573,8 +701,8 @@ fun OpenDashMap(
                 val z = zoom ?: if (navMode) NAV_ZOOM else FOLLOW_ZOOM
                 val topPad = if (cameraAheadOffset) mapView.height * 0.55 else 0.0
                 val pos = if (navMode)
-                    CameraPosition.Builder().target(target).zoom(z).tilt(NAV_TILT).bearing(riderBearing.toDouble())
-                        .padding(0.0, topPad, 0.0, 0.0).build()
+                    CameraPosition.Builder().target(target).zoom(z).tilt(navTiltDeg).bearing(riderBearing.toDouble())
+                        .padding(0.0, topPad, 0.0, (cameraBottomPadDp * context.resources.displayMetrics.density).toDouble()).build()
                 else
                     CameraPosition.Builder().target(target).zoom(z).tilt(0.0).bearing(0.0)
                         .padding(0.0, topPad, 0.0, 0.0).build()
@@ -660,6 +788,48 @@ private fun addSatelliteImagery(style: Style) {
     }
 }
 
+/** Recolour OpenFreeMap "liberty" to Google Maps' night palette (navy land, grey-blue roads,
+ *  tan highways, teal parks, dark-navy water, light labels). Same style = offline packs work. */
+internal fun applyGoogleNightPublic(style: Style) = applyGoogleNight(style)
+internal fun disable3dBuildingsPublic(style: Style) = disable3dBuildings(style)
+
+private fun applyGoogleNight(style: Style) {
+    fun c(hex: String) = android.graphics.Color.parseColor(hex)
+    for (layer in style.layers) {
+        val id = layer.id.lowercase()
+        runCatching {
+            when (layer) {
+                is org.maplibre.android.style.layers.BackgroundLayer ->
+                    layer.setProperties(PropertyFactory.backgroundColor(c("#242f3e")))
+                is FillLayer -> layer.setProperties(PropertyFactory.fillColor(c(when {
+                    "water" in id -> "#17263c"
+                    listOf("park", "wood", "grass", "forest", "wetland", "scrub").any { it in id } -> "#263c3f"
+                    "building" in id -> "#2b3544"
+                    else -> "#242f3e"
+                })), PropertyFactory.fillOutlineColor(c("#242f3e")))
+                is org.maplibre.android.style.layers.LineLayer -> layer.setProperties(PropertyFactory.lineColor(c(when {
+                    "water" in id -> "#17263c"
+                    "casing" in id -> if ("motorway" in id || "trunk" in id) "#1f2835" else "#212a37"
+                    "motorway" in id || "trunk" in id -> "#746855"
+                    "rail" in id || "transit" in id -> "#2f3948"
+                    "boundary" in id || "admin" in id -> "#4b6878"
+                    else -> "#38414e"
+                })))
+                is SymbolLayer -> layer.setProperties(
+                    PropertyFactory.textColor(c(when {
+                        "water" in id -> "#515c6d"
+                        "place" in id || "poi" in id -> "#d59563"
+                        "road" in id || "highway" in id || "street" in id -> "#9ca5b3"
+                        else -> "#8f9bb0"
+                    })),
+                    PropertyFactory.textHaloColor(c("#242f3e")),
+                )
+                else -> Unit
+            }
+        }
+    }
+}
+
 private fun disable3dBuildings(style: Style) {
     val isSatellite = style.getLayer(SATELLITE_LAYER_ID) != null
     val layers = ArrayList(style.layers)
@@ -717,28 +887,50 @@ private fun drawColoredRoute(lm: LineManager, points: List<GeoPoint>, congestion
 }
 
 /** Google-style route time bubble: rounded pill with the duration text. */
-private fun durationBubbleBitmap(context: android.content.Context, text: String, selected: Boolean): Bitmap {
+private fun durationBubbleBitmap(context: android.content.Context, text: String, selected: Boolean, corner: Int = 0): Bitmap {
+    // corner: where the tail is. 0 bottom-left, 1 bottom-right, 2 top-left, 3 top-right.
     val d = context.resources.displayMetrics.density
-    val pad = 9f * d
-    val textSize = 13f * d
+    val pad = 10f * d
+    val textSize = 13.5f * d
+    val tail = 9f * d
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.textSize = textSize
         typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
     val tw = paint.measureText(text)
-    val w = (tw + pad * 2).toInt()
-    val h = (textSize + pad * 1.5f).toInt()
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val bw = tw + pad * 2
+    val bh = textSize + pad * 1.4f
+    val bmp = Bitmap.createBitmap(bw.toInt() + 2, (bh + tail).toInt() + 2, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
-    val r = h / 2f
-    // Bubble background.
-    paint.color = if (selected) android.graphics.Color.rgb(66, 133, 244) else android.graphics.Color.rgb(48, 49, 52)
-    c.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), r, r, paint)
-    // Text.
-    paint.color = if (selected) android.graphics.Color.WHITE else android.graphics.Color.rgb(210, 212, 216)
+    val top = if (corner >= 2) tail else 0f            // body below the tail for top corners
+    val body = android.graphics.RectF(1f, top + 1f, bw + 1f, top + bh + 1f)
+    val r = 10f * d
+    val left = corner % 2 == 0
+    val bottomTail = corner < 2
+    // Tail grows out of the flat edge just past the corner curve; its tip is the bitmap
+    // corner (the symbol anchor), so the tip lands exactly on the route.
+    val tipX = if (left) 1f else bw + 1f
+    val tipY = if (bottomTail) bh + tail + 1f else 1f
+    val edgeY = if (bottomTail) body.bottom else body.top
+    val inner = if (bottomTail) -2f else 2f              // overlap into the body: no seam
+    val b1 = if (left) body.left + r * 0.6f else body.right - r * 0.6f
+    val b2 = if (left) b1 + tail * 1.6f else b1 - tail * 1.6f
+    val shape = Path().apply { addRoundRect(body, r, r, Path.Direction.CW) }
+    val tailPath = Path().apply {
+        moveTo(tipX, tipY); lineTo(b1, edgeY + inner); lineTo(b2, edgeY + inner); close()
+    }
+    shape.op(tailPath, Path.Op.UNION)
+    if (!selected) {
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.5f
+        paint.color = android.graphics.Color.argb(70, 0, 0, 0)
+        c.drawPath(shape, paint)
+        paint.style = Paint.Style.FILL
+    }
+    paint.color = if (selected) android.graphics.Color.rgb(66, 133, 244) else android.graphics.Color.WHITE
+    c.drawPath(shape, paint)
+    paint.color = if (selected) android.graphics.Color.WHITE else android.graphics.Color.rgb(17, 17, 20)
     val fm = paint.fontMetrics
-    val ty = h / 2f - (fm.ascent + fm.descent) / 2f
-    c.drawText(text, pad, ty, paint)
+    c.drawText(text, body.left + pad, body.centerY() - (fm.ascent + fm.descent) / 2f, paint)
     return bmp
 }
 
@@ -837,12 +1029,10 @@ private fun drawnBikeMarkerBitmap(): Bitmap {
     return bmp
 }
 
-/** Blue dot + compass beam, Google-style: a translucent cone fanning out above the dot.
- *  The dot sits at bitmap center, so icon rotation sweeps the beam around it. */
+/** Rider dot + compass beam in app colours: ink cone fanning out above an ink-ringed dot
+ *  with a lime centre. The dot sits at bitmap center, so icon rotation sweeps the beam. */
 private fun riderDotBeamBitmap(): Bitmap {
-    // Canvas is 2× the dot bitmap so the beam can reach twice as far; the dot keeps its
-    // original pixel size (radii are absolute, not canvas-relative).
-    val s = 192
+    val s = 224
     val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -850,24 +1040,23 @@ private fun riderDotBeamBitmap(): Bitmap {
     val cy = s / 2f
     p.shader = android.graphics.LinearGradient(
         cx, cy, cx, s * 0.04f,
-        android.graphics.Color.argb(120, 66, 133, 244),
+        android.graphics.Color.argb(110, 66, 133, 244),
         android.graphics.Color.argb(0, 66, 133, 244),
         android.graphics.Shader.TileMode.CLAMP,
     )
-    c.drawPath(Path().apply {
-        moveTo(cx, cy)
-        lineTo(cx - 50f, s * 0.04f)
-        lineTo(cx + 50f, s * 0.04f)
-        close()
-    }, p)
+    c.drawPath(Path().apply { moveTo(cx, cy); lineTo(cx - 70f, s * 0.04f); lineTo(cx + 70f, s * 0.04f); close() }, p)
     p.shader = null
-    p.color = android.graphics.Color.argb(48, 66, 133, 244)
-    c.drawCircle(cx, cy, 29f, p)
-    p.color = android.graphics.Color.WHITE
-    c.drawCircle(cx, cy, 16f, p)
-    p.color = android.graphics.Color.rgb(66, 133, 244)
-    c.drawCircle(cx, cy, 12f, p)
+    drawRiderDot(c, cx, cy)
     return bmp
+}
+
+/** Shared dot, Google-Maps style: light-blue halo, soft shadow, thick white ring, blue disc. */
+private fun drawRiderDot(c: Canvas, cx: Float, cy: Float) {
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.color = android.graphics.Color.argb(48, 66, 133, 244); c.drawCircle(cx, cy, 44f, p)    // halo
+    p.color = android.graphics.Color.argb(60, 0, 0, 0); c.drawCircle(cx, cy + 2f, 27f, p)    // shadow
+    p.color = android.graphics.Color.WHITE; c.drawCircle(cx, cy, 26f, p)                     // ring
+    p.color = android.graphics.Color.rgb(26, 115, 232); c.drawCircle(cx, cy, 19f, p)          // Google blue
 }
 
 /** Group Ride peer pin: teardrop marker (colored fill, white ring, drop shadow) with the
@@ -922,30 +1111,30 @@ private fun peerPinBitmap(color: Int, initial: String): Bitmap {
     return bmp
 }
 
-/** Google-style current-location blue dot: soft halo + white ring + blue fill. */
+/** Current-location dot in app colours (see [drawRiderDot]). */
 private fun riderDotBitmap(): Bitmap {
-    val s = 72
+    val s = 96
     val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-    val c = Canvas(bmp)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.color = android.graphics.Color.argb(48, 66, 133, 244)
-    c.drawCircle(s / 2f, s / 2f, s * 0.48f, p)
-    p.color = android.graphics.Color.WHITE
-    c.drawCircle(s / 2f, s / 2f, s * 0.22f, p)
-    p.color = android.graphics.Color.rgb(66, 133, 244)
-    c.drawCircle(s / 2f, s / 2f, s * 0.17f, p)
+    drawRiderDot(Canvas(bmp), s / 2f, s / 2f)
     return bmp
 }
 
-/** Simple red destination pin (white ring + red fill). */
+/** Destination pin in app colours: ink teardrop, white edge, lime centre. Tip = bottom centre. */
 private fun destPinBitmap(): Bitmap {
-    val s = 72
-    val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+    val w = 72; val h = 92
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
+    val cx = w / 2f; val headR = 26f; val headCy = 6f + headR; val tipY = h - 4f
+    val drop = Path().apply {
+        addCircle(cx, headCy, headR, Path.Direction.CW)
+        moveTo(cx - headR * 0.70f, headCy + headR * 0.70f); lineTo(cx, tipY); lineTo(cx + headR * 0.70f, headCy + headR * 0.70f); close()
+    }
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.color = android.graphics.Color.WHITE; c.drawCircle(s / 2f, s / 2f, s * 0.30f, p)
-    p.color = android.graphics.Color.rgb(234, 67, 53); c.drawCircle(s / 2f, s / 2f, s * 0.24f, p)
-    p.color = android.graphics.Color.WHITE; c.drawCircle(s / 2f, s / 2f, s * 0.09f, p)
+    p.style = Paint.Style.STROKE; p.strokeWidth = 6f; p.strokeJoin = Paint.Join.ROUND; p.color = android.graphics.Color.WHITE
+    c.drawPath(drop, p)
+    p.style = Paint.Style.FILL; p.color = android.graphics.Color.rgb(17, 17, 20)
+    c.drawPath(drop, p)
+    p.color = android.graphics.Color.rgb(228, 242, 34); c.drawCircle(cx, headCy, 10f, p)
     return bmp
 }
 
@@ -987,3 +1176,28 @@ private fun closestPointIndex(points: List<GeoPoint>, rider: GeoPoint): Int {
     return bestIdx
 }
 
+
+/**
+ * Where to put a route's duration bubble: the point farthest from every other route, i.e.
+ * the middle of the stretch where this route goes its own way (so a label never sits on a
+ * road two routes share). With no other routes, the geometric middle.
+ */
+private fun labelPoint(route: List<GeoPoint>, others: List<List<GeoPoint>>): Pair<GeoPoint, GeoPoint?> {
+    if (others.isEmpty() || route.size < 3) return route[route.size / 2] to null
+    fun sample(g: List<GeoPoint>, n: Int) = if (g.size <= n) g else List(n) { k -> g[k * (g.size - 1) / (n - 1)] }
+    val cand = sample(route, 160)
+    val otherPts = others.map { sample(it, 160) }
+    var best = cand[cand.size / 2]
+    var bestNear: GeoPoint? = null
+    var bestScore = -1.0
+    // Ignore the shared start and end (first/last 5%): every route meets there.
+    val lo = (cand.size * 0.05).toInt(); val hi = (cand.size * 0.95).toInt().coerceAtLeast(lo + 1)
+    for (k in lo until hi) {
+        val p = cand[k]
+        var near: GeoPoint? = null
+        var score = Double.MAX_VALUE
+        otherPts.forEach { o -> o.forEach { q -> val dd = GeoPoint.distMeters(p, q); if (dd < score) { score = dd; near = q } } }
+        if (score > bestScore) { bestScore = score; best = p; bestNear = near }
+    }
+    return best to bestNear
+}

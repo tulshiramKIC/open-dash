@@ -42,13 +42,26 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
         // Browser-like UA so the tile endpoint serves us normally.
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+        // Google map images switched off in Settings → OpenStreetMap's standard tiles. Their
+        // usage policy wants an honest app User-Agent and no bulk downloading (no prefetch).
+        private const val OSM_TEMPLATE = "https://tile.openstreetmap.org/%d/%d/%d.png"
+        // Night with Google off: CARTO "Dark Matter" (OpenStreetMap data, free, attribution).
+        private const val CARTO_DARK_TEMPLATE = "https://basemaps.cartocdn.com/dark_all/%d/%d/%d.png"
+        private const val OSM_USER_AGENT = "OpenDash/1.0 (personal Android dash-navigation app)"
         private const val MAX_PREFETCH_TILES = 600
         private const val MIN_FETCH_GAP_MS = 60L // be gentle on OSM + the radio
     }
 
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     // Cache dir per tile source so a source switch doesn't serve stale tiles.
-    private val diskDir = File(context.cacheDir, "tiles_gmaps").apply { mkdirs() }
+    private val gDir = File(context.cacheDir, "tiles_gmaps").apply { mkdirs() }
+    private val nDir = File(context.cacheDir, "tiles_gmaps_night").apply { mkdirs() }
+    private val cDir = File(context.cacheDir, "tiles_carto_dark").apply { mkdirs() }
+    /** Set by the frame loop: draw Google's night tiles (Settings → Map look). */
+    @Volatile var night = false
+    private val oDir = File(context.cacheDir, "tiles_osm").apply { mkdirs() }
+    private fun google() = com.example.opendash.data.NavSettings.googleMaps.value
+    private val diskDir get() = if (!google()) oDir else if (night) nDir else gDir
     private val memory = LruCache<String, Bitmap>(120)
     private val inflight = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var lastFetchAt = 0L
@@ -59,15 +72,16 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
         if (y < 0 || y >= max) return null
         val xw = ((x % max) + max) % max
         val key = "$z/$xw/$y"
+        val mk = (if (!google()) "o/" else if (night) "n/" else "g/") + key   // per source
 
-        memory.get(key)?.let { return it }
+        memory.get(mk)?.let { return it }
 
         if (inflight.add(key)) {
             scope.launch(Dispatchers.IO) {
                 try {
                     // Standard map tiles (Google-Maps-like look). No per-tile filter — also the cheapest path.
                     val raw = loadDisk(key) ?: fetch(z, xw, y, key)
-                    if (raw != null) memory.put(key, raw)
+                    if (raw != null) memory.put(mk, raw)
                 } finally {
                     inflight.remove(key)
                 }
@@ -78,6 +92,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
     /** Prefetch tiles around a point (and optionally a straight corridor) into disk. */
     fun prefetch(lat: Double, lng: Double, fromLat: Double? = null, fromLng: Double? = null) {
+        if (!google()) return   // OSM policy: no bulk downloads
         scope.launch(Dispatchers.IO) {
             var count = 0
             // 11..20 so the rider's vicinity has tiles at every zoom level offline
@@ -100,6 +115,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
     /** Prefetch tiles along the actual route polyline so offline riding has coverage. */
     fun prefetchRoute(route: List<GeoPoint>) {
+        if (!google()) return   // OSM policy: no bulk downloads
         if (route.size < 2) return
         scope.launch(Dispatchers.IO) {
             var count = 0
@@ -164,9 +180,11 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
         val net = internetNetwork()
         return try {
-            val url = URL(URL_TEMPLATE.format(z, x, ((y % max) + max) % max))
+            val base = (if (google()) URL_TEMPLATE else OSM_TEMPLATE)
+                .format(z, x, ((y % max) + max) % max)
+            val url = URL(if (google() && night) base + "&apistyle=" + com.example.opendash.data.NavSettings.GOOGLE_NIGHT_APISTYLE else base)
             val conn = (net?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
-            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("User-Agent", if (google()) USER_AGENT else OSM_USER_AGENT)
             conn.connectTimeout = 8_000
             conn.readTimeout = 8_000
             val bytes = conn.inputStream.use { it.readBytes() }

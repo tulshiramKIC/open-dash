@@ -45,6 +45,7 @@ class MapRenderer(private val tiles: TileProvider) {
         val gpsLost: Boolean = false,
         val showMediaOverlay: Boolean = false,
         val gpsTopOffset: Float = 14f,
+        val night: Boolean = false,        // Settings → Map look (Auto/Day/Night)
     )
 
     private val bgColor   = Color.rgb(229, 227, 223) // Google Maps land colour, behind missing tiles
@@ -56,6 +57,19 @@ class MapRenderer(private val tiles: TileProvider) {
         // saturation nudge to help against the dash TFT's daylight wash-out. No
         // brightness/contrast tricks (those flattened or clipped the map before).
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.2f) })
+    }
+    // Night: Google has no dark tiles — invert brightness, rotate hue 180° (water stays blue,
+    // parks green), then dim a little. Same idea as the app maps' night look.
+    private val nightTilePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val m = ColorMatrix(floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,  0f, -1f, 0f, 0f, 255f,  0f, 0f, -1f, 0f, 255f,  0f, 0f, 0f, 1f, 0f))
+        m.postConcat(ColorMatrix(floatArrayOf(            // hue rotate 180°
+            -0.574f, 1.430f, 0.144f, 0f, 0f,
+             0.426f, 0.430f, 0.144f, 0f, 0f,
+             0.426f, 1.430f, -0.856f, 0f, 0f,
+             0f, 0f, 0f, 1f, 0f)))
+        m.postConcat(ColorMatrix().apply { setScale(0.85f, 0.85f, 0.88f, 1f) })
+        colorFilter = ColorMatrixColorFilter(m)
     }
     private val routeCasing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; style = Paint.Style.STROKE
@@ -105,14 +119,15 @@ class MapRenderer(private val tiles: TileProvider) {
     fun draw(canvas: Canvas, f: Frame) {
         val w = canvas.width
         val h = canvas.height
-        canvas.drawColor(bgColor)
+        canvas.drawColor(if (f.night) Color.rgb(36, 47, 62) else bgColor)
+        tiles.night = f.night
 
         val rotate = f.headingUp
         val tilt = rotate && f.tilt3d
         // Nav view: bias the rider toward the lower third so the road AHEAD fills the
         // screen (like Google Maps navigation). 3D pushes it lower still. North-up
         // view keeps the rider centred.
-        val pivotY = if (rotate) (if (tilt) h * 0.74f else h * 0.66f) else h / 2f
+        val pivotY = if (rotate) (if (tilt) h * 0.80f else h * 0.78f) else h / 2f   // rider low like the RE app's Google view, more road ahead
 
         val ts = Mercator.TILE_SIZE
         val cx = Mercator.lngToTileX(f.centerLng, f.zoom) * ts
@@ -156,7 +171,9 @@ class MapRenderer(private val tiles: TileProvider) {
             val dstL = (tx * ts - left).toFloat()
             val dstT = (ty * ts - top).toFloat()
             tmpRect.set(dstL, dstT, dstL + ts, dstT + ts)
-            canvas.drawBitmap(bmp, null, tmpRect, tilePaint)
+            // Night: Google serves real night tiles; OpenStreetMap has none, so darken those here.
+            val osmNight = f.night && !com.example.opendash.data.NavSettings.googleMaps.value
+            canvas.drawBitmap(bmp, null, tmpRect, if (osmNight) nightTilePaint else tilePaint)
         }
 
         // ── Alternative routes (grey, under the active route) ──
@@ -199,83 +216,43 @@ class MapRenderer(private val tiles: TileProvider) {
             dotPaint.color = Color.WHITE; canvas.drawCircle(dx, dy, 3.5f, dotPaint)
         }
 
-        // ── Rider marker (Google blue) ──
+        // ── Rider marker: Google-Maps nav arrow — blue arrow in a white disc, soft shadow.
+        //    Always blue (no amber/grey GPS states: the RE app's Google view has none). ──
         if (f.riderLat != null && f.riderLng != null) {
             val rx = sx(f.riderLng); val ry = sy(f.riderLat)
-            val markerColor = when {
-                f.gpsLost -> Color.rgb(150, 154, 160)
-                f.gpsWeak -> Color.rgb(251, 188, 5)
-                else -> routeBlue
-            }
-            dotPaint.color = Color.argb(
-                60,
-                Color.red(markerColor),
-                Color.green(markerColor),
-                Color.blue(markerColor),
-            )
-            canvas.drawCircle(rx, ry, 17f, dotPaint)
-            if (rotate) {
-                // Heading-up: blue chevron pointing up (travel direction)
-                riderPath.reset()
-                riderPath.moveTo(rx, ry - 11f)
-                riderPath.lineTo(rx - 7f, ry + 7f)
-                riderPath.lineTo(rx + 7f, ry + 7f)
-                riderPath.close()
-                canvas.save(); canvas.rotate(f.heading, rx, ry)
-                dotPaint.color = Color.WHITE; canvas.drawCircle(rx, ry, 9f, dotPaint)
-                dotPaint.color = markerColor; canvas.drawPath(riderPath, dotPaint)
-                canvas.restore()
-            } else {
-                dotPaint.color = Color.WHITE; canvas.drawCircle(rx, ry, 8f, dotPaint)
-                dotPaint.color = markerColor; canvas.drawCircle(rx, ry, 5.5f, dotPaint)
-            }
+            dotPaint.color = Color.argb(40, 0, 0, 0); canvas.drawCircle(rx, ry, 19f, dotPaint)   // shadow
+            dotPaint.color = Color.WHITE; canvas.drawCircle(rx, ry, 16f, dotPaint)
+            // Navigation arrow with a notched tail, pointing along the travel bearing (when the
+            // map is heading-up the canvas is already turned, so this ends up pointing up).
+            riderPath.reset()
+            riderPath.moveTo(rx, ry - 11f)
+            riderPath.lineTo(rx + 8.5f, ry + 9f)
+            riderPath.lineTo(rx, ry + 4.5f)
+            riderPath.lineTo(rx - 8.5f, ry + 9f)
+            riderPath.close()
+            canvas.save(); canvas.rotate(f.heading, rx, ry)
+            dotPaint.color = routeBlue; canvas.drawPath(riderPath, dotPaint)
+            canvas.restore()
         }
 
         if (rotate) canvas.restore()
 
-        // ── ETA pill (screen-space so it stays upright; bottom-centre safe zone) ──
-        // The dash is round, so it's kept narrow and centred. Shows ETA only (time +
-        // arrival clock) — distance lives on the dash's own widget.
-        f.etaPrimary?.let { primary ->
-            val secondary = f.etaSecondary
-            val padH = 18f; val padV = 8f; val gap = 1f
-            val bigFm = etaBigPaint.fontMetrics
-            val smallFm = etaSmallPaint.fontMetrics
-            val bigH = bigFm.descent - bigFm.ascent
-            val smallH = if (secondary != null) smallFm.descent - smallFm.ascent else 0f
-            val contentW = maxOf(etaBigPaint.measureText(primary), secondary?.let { etaSmallPaint.measureText(it) } ?: 0f)
-            val pillW = (contentW + padH * 2).coerceAtMost(w * 0.6f)
-            val pillH = padV * 2 + bigH + (if (secondary != null) gap + smallH else 0f)
-            val cxp = w / 2f
-            val bottom = h - 26f
-            val top = bottom - pillH
-            pillRect.set(cxp - pillW / 2f, top, cxp + pillW / 2f, bottom)
-            val r = pillH / 2f
-            canvas.drawRoundRect(pillRect, r, r, etaBgPaint)
-            canvas.drawRoundRect(pillRect, r, r, etaBorderPaint)
-            var baseline = top + padV - bigFm.ascent
-            canvas.drawText(primary, cxp, baseline, etaBigPaint)
-            if (secondary != null) {
-                baseline += bigFm.descent + gap - smallFm.ascent
-                canvas.drawText(secondary, cxp, baseline, etaSmallPaint)
+        // ── Group-ride riders (screen space; off-view riders pinned to the dash edge) ──
+        val rad = Math.toRadians(-f.heading.toDouble())
+        val cosA = Math.cos(rad).toFloat(); val sinA = Math.sin(rad).toFloat()
+        val proj: (Double, Double) -> Pair<Float, Float> = { lat, lng ->
+            val x = sx(lng); val y = sy(lat)
+            if (!rotate) x to y else {
+                val dx = x - w / 2f; val dy = y - pivotY
+                (w / 2f + dx * cosA - dy * sinA) to (pivotY + dx * sinA + dy * cosA)
             }
         }
+        PeerMarkers.draw(canvas, w, h, f.night, f.riderLat, f.riderLng,
+            if (f.riderLat != null && f.riderLng != null) proj(f.riderLat, f.riderLng) else null, proj)
 
-        if (f.gpsLost || f.gpsWeak) {
-            val label = if (f.gpsLost) "GPS lost" else "GPS weak"
-            gpsPillText.color = if (f.gpsLost) googleRed else Color.rgb(251, 188, 5)
-            val font = gpsPillText.fontMetrics
-            val textHeight = font.descent - font.ascent
-            val pillWidth = gpsPillText.measureText(label) + 28f
-            val center = w / 2f
-            val top = f.gpsTopOffset
-            val bottom = top + 12f + textHeight
-            pillRect.set(center - pillWidth / 2f, top, center + pillWidth / 2f, bottom)
-            val radius = (bottom - top) / 2f
-            canvas.drawRoundRect(pillRect, radius, radius, etaBgPaint)
-            canvas.drawRoundRect(pillRect, radius, radius, etaBorderPaint)
-            canvas.drawText(label, center, top + 6f - font.ascent, gpsPillText)
-        }
+        // (No ETA pill on the dash video: it covered the road ahead, and the RE-style view
+        //  keeps the map clear — remaining km + arrival go to the dash's own band.)
+        // (No GPS-quality pill on the dash: the app doesn't show one, nor does the RE app.)
 
         // No other on-map text overlays — the dash's own widgets show name/turn, and the
         // round bezel clips anything near the top edge.

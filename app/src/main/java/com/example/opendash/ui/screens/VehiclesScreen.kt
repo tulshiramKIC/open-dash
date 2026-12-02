@@ -227,28 +227,14 @@ private fun VehicleMeta(label: String, value: String, alert: Boolean = false) {
     }
 }
 
-private val PREDEFINED_VEHICLES = listOf(
+// Tripper Dash bikes only (new-gen TFT platform).
+internal val PREDEFINED_VEHICLES = listOf(
     "Royal Enfield Himalayan 450",
-    "Royal Enfield Himalayan 411",
-    "Royal Enfield Bullet 350",
-    "Royal Enfield Classic 350",
-    "Royal Enfield Hunter 350",
-    "KTM 390 Adventure",
-    "KTM 250 Adventure",
-    "Suzuki V-Strom SX 250",
-    "Hero Xpulse 200 4V",
-    "Hero Xpulse 210",
-    "TVS RTX 300",
-    "BMW G 310 GS",
-    "BMW F 450 GS",
-    "Honda CB350RS",
-    "Honda Hiness 350",
-    "Yezdi Adventure",
-    "Triumph Scrambler 400X",
-    "Triumph Speed 400",
+    "Royal Enfield Himalayan 750",
+    "Royal Enfield Guerrilla 450",
 )
 
-private fun copyUriToInternalStorage(context: android.content.Context, uri: android.net.Uri, destFile: java.io.File): Boolean {
+internal fun copyUriToInternalStorage(context: android.content.Context, uri: android.net.Uri, destFile: java.io.File): Boolean {
     return try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             destFile.outputStream().use { output ->
@@ -262,7 +248,7 @@ private fun copyUriToInternalStorage(context: android.content.Context, uri: andr
 }
 
 @Composable
-private fun EditVehicleDialog(
+internal fun EditVehicleDialog(
     dialogTitle: String,
     vehicle: VehicleProfile,
     onSave: (VehicleProfile) -> Unit,

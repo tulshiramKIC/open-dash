@@ -11,7 +11,7 @@ import com.example.opendash.util.DebugLog
 
 /**
  * MediaCodec H.264 encoder for the Tripper Dash stream:
- *   526 x 300, 2-4 fps, ~200 kbps, Baseline L4.1, 1-second IDR interval.
+ *   526 x 300, 4-12 fps (adaptive), 200-600 kbps CBR, Baseline L4.1, 1-second IDR interval.
  *
  * [FPS] is the maximum encoder hint. The frame loop feeds 4 fps while moving and
  * throttles to 2 fps when stopped, matching the stable RE projection envelope.
@@ -29,8 +29,10 @@ class DashEncoder(private val onEncodedData: (ByteArray, Boolean) -> Unit) {
     companion object {
         const val WIDTH   = 526
         const val HEIGHT  = 300
-        const val FPS     = 4
-        const val BITRATE = 200_000
+        /** Max frame-rate hint; the frame loop's adaptive controller feeds 4–12 fps (dash-nav). */
+        const val FPS     = 12
+        /** Starting bitrate; the controller retunes it live as fps × 45 kbps (200–600 kbps). */
+        const val BITRATE = 270_000
         private const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
         private const val DRAIN_TIMEOUT_US = 10_000L
         private const val TAG = "DashEncoder"
@@ -38,19 +40,41 @@ class DashEncoder(private val onEncodedData: (ByteArray, Boolean) -> Unit) {
 
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
+    /** Encoder input surface (MapLibre dash renderer draws into it via a VirtualDisplay). */
+    val surface: Surface? get() = inputSurface
 
     fun prepare() {
-        val format = MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT).apply {
+        // First try with the low-latency CBR hints dash-nav uses; some encoders reject
+        // them at configure(), so fall back to the plain format.
+        try {
+            configure(baseFormat().apply {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LATENCY, 1)
+            })
+        } catch (e: Exception) {
+            DebugLog.w(TAG) { "Encoder rejected CBR/latency hints (${e.message}) — plain config" }
+            release()
+            configure(baseFormat())
+        }
+    }
+
+    private fun baseFormat(): MediaFormat =
+        MediaFormat.createVideoFormat(MIME, WIDTH, HEIGHT).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
             setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // Re-send the last frame if nothing new arrives (static map on the VirtualDisplay path).
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 250_000L)
             setInteger(MediaFormat.KEY_PROFILE,
                 MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             setInteger(MediaFormat.KEY_LEVEL,
                 MediaCodecInfo.CodecProfileLevel.AVCLevel41)
         }
+
+    private fun configure(format: MediaFormat) {
         // Prefer an explicit HARDWARE AVC encoder — a software fallback runs the
         // CPU hot, which is exactly what this whole project exists to avoid.
         val name = selectHardwareEncoder(format)
@@ -63,6 +87,20 @@ class DashEncoder(private val onEncodedData: (ByteArray, Boolean) -> Unit) {
         }
     }
 
+    /** Ask for an IDR now (stream start / encoder rebuild) so the dash never starts on P-frames. */
+    fun requestSync() {
+        runCatching {
+            codec?.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        }
+    }
+
+    /** Retune the bitrate live (adaptive frame-rate controller). */
+    fun setBitrate(bps: Int) {
+        runCatching {
+            codec?.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bps) })
+        }
+    }
+
     /** Find a hardware AVC encoder that supports this format; null → let the OS pick. */
     private fun selectHardwareEncoder(format: MediaFormat): String? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
@@ -72,7 +110,11 @@ class DashEncoder(private val onEncodedData: (ByteArray, Boolean) -> Unit) {
                 if (!info.isEncoder) continue
                 if (!info.supportedTypes.any { it.equals(MIME, true) }) continue
                 if (info.isHardwareAccelerated && !info.isSoftwareOnly) {
-                    return info.name
+                    // Must actually handle the dash's odd 526×300 size, not just "AVC".
+                    val ok = runCatching {
+                        info.getCapabilitiesForType(MIME).videoCapabilities?.isSizeSupported(WIDTH, HEIGHT) == true
+                    }.getOrDefault(false)
+                    if (ok) return info.name
                 }
             }
         }

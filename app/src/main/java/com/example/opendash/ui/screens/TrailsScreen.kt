@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +74,19 @@ fun TrailsScreen(
 
     // State to hold the trail currently being edited
     var editingTrail by remember { mutableStateOf<SavedLocation?>(null) }
+    var deletingTrail by remember { mutableStateOf<SavedLocation?>(null) }
+    deletingTrail?.let { trail ->
+        OSheet({ deletingTrail = null }) {
+            OSheetHead("Delete ${trail.name}?", "The trail and its recorded line are removed. This can't be undone.") { deletingTrail = null }
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PillButton("Keep", Modifier.weight(1f), dark = false) { deletingTrail = null }
+                PillButton("Delete", Modifier.weight(1f), dark = false, textColor = Color(0xFFD64545)) {
+                    routeViewModel.deleteSaved(trail); deletingTrail = null
+                }
+            }
+        }
+    }
 
     editingTrail?.let { trail ->
         EditLocationDialog(
@@ -94,36 +108,19 @@ fun TrailsScreen(
 
     // Confirmation: cancel navigation to load custom trail
     pendingTrailForNav?.let { trail ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pendingTrailForNav = null },
-            containerColor = com.example.opendash.ui.theme.Bg1,
-            icon = {
-                Icon(OpenDashIcons.Route, null, tint = com.example.opendash.ui.theme.Warn, modifier = Modifier.size(28.dp))
+        ConfirmSheet(
+            title = "End navigation?",
+            body = "Loading \"${trail.name}\" ends the navigation that's running now.",
+            confirm = "End & load trail",
+            cancel = "Keep riding",
+            danger = true,
+            onConfirm = {
+                onExitNavigation()
+                routeViewModel.selectSaved(trail)
+                pendingTrailForNav = null
+                onNavigateToRoute()
             },
-            title = {
-                Text("Cancel navigation?", color = com.example.opendash.ui.theme.TextHi, fontWeight = FontWeight.Bold, fontFamily = com.example.opendash.ui.theme.GeistFamily)
-            },
-            text = {
-                Text(
-                    "You have an active navigation running. Loading \"${trail.name}\" will cancel it.",
-                    color = com.example.opendash.ui.theme.TextLo, fontFamily = com.example.opendash.ui.theme.GeistFamily, fontSize = 14.sp
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    onExitNavigation()
-                    routeViewModel.selectSaved(trail)
-                    pendingTrailForNav = null
-                    onNavigateToRoute()
-                }) {
-                    Text("Cancel & Load Trail", color = com.example.opendash.ui.theme.Warn, fontFamily = com.example.opendash.ui.theme.GeistFamily, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { pendingTrailForNav = null }) {
-                    Text("Keep navigating", color = com.example.opendash.ui.theme.TextLo, fontFamily = com.example.opendash.ui.theme.GeistFamily)
-                }
-            }
+            onDismiss = { pendingTrailForNav = null },
         )
     }
 
@@ -191,6 +188,7 @@ fun TrailsScreen(
                             }
                         }
                     },
+                    onDelete = { deletingTrail = trail },
                     onLongPress = {
                         editingTrail = trail
                     }
@@ -207,6 +205,7 @@ private fun TrailCard(
     trail: SavedLocation,
     onNavigate: () -> Unit,
     onExport: () -> Unit,
+    onDelete: () -> Unit,
     onLongPress: () -> Unit,
 ) {
     OpenDashCard(
@@ -253,6 +252,22 @@ private fun TrailCard(
                         OpenDashIcons.Download,
                         contentDescription = "Export GPX",
                         tint = TextMid,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                // Delete (asks first)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Surf2)
+                        .clickable { onDelete() },
+                ) {
+                    Icon(
+                        OpenDashIcons.Trash,
+                        contentDescription = "Delete trail",
+                        tint = Color(0xFFD64545),
                         modifier = Modifier.size(15.dp)
                     )
                 }

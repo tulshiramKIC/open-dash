@@ -202,6 +202,8 @@ object DashCommands {
         // route shows 0, not a bogus "7.9 km". Live callers pass real values.
         patch2(0x05, 0x09, totalDist ?: 0)
         patch2(0x05, 0x05, 0)                       // stale secondary distance → 0
+        patch1(0x05, 0x03, GLYPH_NONE)               // template's secondary glyph 0x34 → none
+        patch1(0x05, 0x07, NAV_UNIT_METERS)          // secondary unit, as dash-nav sends it
         totalUnit?.let { patch1(0x05, 0x46, it) }
         if (etaHHMM != null && etaHHMM.length == 4) {
             val m = indexOf(bytes, byteArrayOf(0x05, 0x08, 0x00, 0x04), fromEnd = true)
@@ -236,24 +238,50 @@ object DashCommands {
         totalUnit: Int = NAV_UNIT_METERS,
         projectionOn: Boolean = true,
     ): ByteArray {
-        fun u16(v: Int) = "%04X".format(v and 0xFFFF)
-        fun u8(v: Int) = "%02X".format(v and 0xFF)
-        val tlvs = StringBuilder()
-        tlvs.append("05020001").append(u8(maneuver))      // primary maneuver
-        tlvs.append("05040002").append(u16(primaryDist))  // primary distance
-        tlvs.append("05060001").append(u8(primaryUnit))   // primary unit
-        tlvs.append("05090002").append(u16(totalDist))    // total distance
-        tlvs.append("05460001").append(u8(totalUnit))     // total unit
-        tlvs.append("050A000155")                          // decimal separator = '.'
-        tlvs.append("06050001").append(if (projectionOn) "55" else "AA") // projection flag
-        tlvs.append("060D0001AA")                          // decimal format off
-
-        val segCount = 8 + 1
-        val innerHex = "%04X".format(segCount) + NAV_HDR + tlvs.toString()
-        val innerBytes = innerHex.length / 2
-        val outerLen = innerBytes + 2
-        return ("%04X".format(outerLen) + innerHex).hexToBytes()
+        fun u16(t: Int, sub: Int, v: Int) = K1GPacket.tlv(t, sub, (v shr 8) and 0xFF, v and 0xFF)
+        // Same 11 fields as dash-nav (fw 11.61+): the secondary slot is explicitly
+        // cleared, otherwise the dash can keep showing a stale second glyph.
+        return K1GPacket.build(
+            K1GPacket.tlv(0x05, 0x02, maneuver and 0xFF),
+            u16(0x05, 0x04, primaryDist),
+            K1GPacket.tlv(0x05, 0x06, primaryUnit and 0xFF),
+            K1GPacket.tlv(0x05, 0x03, GLYPH_NONE),
+            u16(0x05, 0x05, 0),
+            K1GPacket.tlv(0x05, 0x07, NAV_UNIT_METERS),
+            u16(0x05, 0x09, totalDist),
+            K1GPacket.tlv(0x05, 0x46, totalUnit and 0xFF),
+            K1GPacket.tlv(0x05, 0x0A, 0x55),
+            K1GPacket.tlv(0x06, 0x05, if (projectionOn) 0x55 else 0xAA),
+            K1GPacket.tlv(0x06, 0x0D, 0xAA),
+        )
     }
+
+    /** "No glyph": keeps the dash's own turn circle empty. */
+    const val GLYPH_NONE = 0xFF
+
+    /**
+     * Our turn type → the Tripper Dash's own turn-circle icon (decimal codes from dash-nav's
+     * NavState.dashGlyph, fw 11.61+; left-hand traffic). Unverified on fw 11.63 — check each
+     * on the bike; the virtual dash records the code it receives as "glyph".
+     */
+    fun dashGlyph(type: com.example.opendash.dash.nav.ManeuverType?): Int = when (type) {
+        null -> GLYPH_NONE
+        com.example.opendash.dash.nav.ManeuverType.ARRIVE -> 0
+        com.example.opendash.dash.nav.ManeuverType.TURN_LEFT -> 20
+        com.example.opendash.dash.nav.ManeuverType.TURN_RIGHT -> 21
+        com.example.opendash.dash.nav.ManeuverType.SHARP_LEFT -> 22
+        com.example.opendash.dash.nav.ManeuverType.SHARP_RIGHT -> 23
+        com.example.opendash.dash.nav.ManeuverType.SLIGHT_LEFT -> 24
+        com.example.opendash.dash.nav.ManeuverType.SLIGHT_RIGHT -> 25
+        com.example.opendash.dash.nav.ManeuverType.UTURN -> 26
+        com.example.opendash.dash.nav.ManeuverType.ROUNDABOUT -> 10
+        com.example.opendash.dash.nav.ManeuverType.CONTINUE,
+        com.example.opendash.dash.nav.ManeuverType.DEPART -> 9
+    }
+
+    // ── Music widget (05 17 / 05 19 / 05 0D) — the dash only shows now-playing while on ──
+    fun musicActive(on: Boolean): ByteArray = K1GPacket.build(K1GPacket.tlv(0x05, 0x17, if (on) 0x55 else 0xAA))
+    fun musicPlaying(playing: Boolean): ByteArray = K1GPacket.build(K1GPacket.tlv(0x05, 0x19, if (playing) 0x55 else 0xAA))
 
     // Captured from reference app behavior. These are additive media/call cards and do not
     // alter auth, projection, route-card, ACK, or RTP packet behavior.
@@ -262,14 +290,20 @@ object DashCommands {
     private fun mediaField(value: String): ByteArray =
         value.take(MEDIA_FIELD_MAX).toByteArray(Charsets.UTF_8)
 
-    /** 05 0D: title, album, and artist as NUL-separated UTF-8 fields. */
+    /** Now-playing field: ≤19 chars, one byte each (Latin-1, clamped) — matches dash-nav. */
+    private fun musicField(value: String): ByteArray {
+        val t = value.take(19)
+        return ByteArray(t.length) { minOf(t[it].code, 0xFF).toByte() }
+    }
+
+    /** 05 0D: title, album, and artist as NUL-separated single-byte fields. */
     fun nowPlaying(title: String, album: String, artist: String): ByteArray {
         val value = ByteArrayOutputStream().apply {
-            write(mediaField(title))
+            write(musicField(title))
             write(0)
-            write(mediaField(album))
+            write(musicField(album))
             write(0)
-            write(mediaField(artist))
+            write(musicField(artist))
         }.toByteArray()
         return K1GPacket.build(K1GPacket.tlv(0x05, 0x0D, value))
     }

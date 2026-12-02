@@ -21,6 +21,8 @@ data class Expense(
     val note: String = "",
     val sid: String = "",
     val vehicleId: String = VehicleStore.DEFAULT_VEHICLE_ID,
+    /** Trip tag ("Spiti 2026"); empty = not part of a trip. */
+    val trip: String = "",
 )
 
 /**

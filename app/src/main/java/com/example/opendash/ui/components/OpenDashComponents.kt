@@ -206,7 +206,7 @@ fun OpenDashIconBtn(
             .size(size),
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = tint ?: if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            contentColor = tint ?: if (active) com.example.opendash.ui.theme.Ink else MaterialTheme.colorScheme.onSurfaceVariant,
         ),
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -417,6 +417,7 @@ fun OpenDashRow(
     rightSub: String? = null,
     accentRight: Boolean = false,
     trailingIcon: Boolean = false,
+    chevron: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
     val (iconBg, iconFg) = when (iconTone) {
@@ -470,7 +471,7 @@ fun OpenDashRow(
                 }
             }
         }
-        if (trailingIcon || (onClick != null && right == null)) {
+        if (trailingIcon || (chevron && onClick != null && right == null)) {
             Spacer(Modifier.width(8.dp))
             Icon(
                 Icons.Outlined.ChevronRight,

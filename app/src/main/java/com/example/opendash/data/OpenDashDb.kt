@@ -16,7 +16,7 @@ import java.util.UUID
  * synchronous; callers run them off the main thread.
  */
 class OpenDashDb private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "opendash.db", null, 8) {
+    SQLiteOpenHelper(context.applicationContext, "opendash.db", null, 9) {
 
     companion object {
         @Volatile private var instance: OpenDashDb? = null
@@ -51,7 +51,8 @@ class OpenDashDb private constructor(context: Context) :
                  category TEXT NOT NULL,
                  amount REAL NOT NULL,
                  note TEXT NOT NULL DEFAULT '',
-                 vehicle_id TEXT NOT NULL DEFAULT 'default')"""
+                 vehicle_id TEXT NOT NULL DEFAULT 'default',
+                 trip TEXT NOT NULL DEFAULT '')"""
 
         private const val CREATE_OFFLINE_PLACE =
             """CREATE TABLE IF NOT EXISTS offline_place(
@@ -155,6 +156,10 @@ class OpenDashDb private constructor(context: Context) :
             db.execSQL(CREATE_OFFLINE_PLACE)
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_offline_place_name ON offline_place(name COLLATE NOCASE)")
         }
+        if (oldVersion < 9) {
+            // Trip tag on expenses ("Spiti 2026"); empty = no trip.
+            runCatching { db.execSQL("ALTER TABLE expense ADD COLUMN trip TEXT NOT NULL DEFAULT ''") }
+        }
     }
 
     private fun seedMaintenance(db: SQLiteDatabase) {
@@ -254,7 +259,7 @@ class OpenDashDb private constructor(context: Context) :
     fun expenses(vehicleId: String = VehicleStore.DEFAULT_VEHICLE_ID): List<Expense> {
         val out = ArrayList<Expense>()
         readableDatabase.rawQuery(
-            "SELECT id,sid,date_ms,category,amount,note,vehicle_id FROM expense " +
+            "SELECT id,sid,date_ms,category,amount,note,vehicle_id,trip FROM expense " +
                 "WHERE vehicle_id=? ORDER BY date_ms DESC", arrayOf(vehicleId),
         ).use { c ->
             while (c.moveToNext()) out.add(
@@ -262,6 +267,7 @@ class OpenDashDb private constructor(context: Context) :
                     id = c.getLong(0), sid = c.getString(1), dateMs = c.getLong(2),
                     category = c.getString(3), amount = c.getDouble(4), note = c.getString(5) ?: "",
                     vehicleId = c.getString(6) ?: VehicleStore.DEFAULT_VEHICLE_ID,
+                    trip = c.getString(7) ?: "",
                 )
             )
         }
@@ -272,7 +278,7 @@ class OpenDashDb private constructor(context: Context) :
         val cv = ContentValues().apply {
             put("sid", e.sid); put("date_ms", e.dateMs); put("category", e.category)
             put("amount", e.amount); put("note", e.note)
-            put("vehicle_id", e.vehicleId)
+            put("vehicle_id", e.vehicleId); put("trip", e.trip)
         }
         if (writableDatabase.update("expense", cv, "sid=?", arrayOf(e.sid)) == 0)
             writableDatabase.insert("expense", null, cv)

@@ -188,6 +188,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.maplibre)
     implementation(libs.maplibre.annotation)
+    implementation(files("libs/brouter-1.7.8-all.jar"))   // BRouter offline routing engine (MIT, official v1.7.8 release)
     implementation(libs.okhttp)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

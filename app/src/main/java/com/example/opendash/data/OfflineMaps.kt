@@ -39,7 +39,30 @@ object OfflineMaps {
         val sizeBytes: Long,
         val complete: Boolean,
         val placesCount: Int = 0,
+        val bounds: LatLngBounds? = null,   // drawn as a box on the Offline maps map
     )
+
+    /** Areas whose search index is being built right now / failed (needs internet). */
+    private val _indexing = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    val indexing = _indexing.asStateFlow()
+    private val _indexFailed = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    val indexFailed = _indexFailed.asStateFlow()
+
+    private suspend fun runIndex(db: OpenDashDb, name: String, bounds: LatLngBounds) {
+        _indexing.value = _indexing.value + name; _indexFailed.value = _indexFailed.value - name
+        runCatching { OfflinePlaceIndexer.index(db, name, bounds) }
+        _indexing.value = _indexing.value - name
+        if (db.countOfflinePlaces(name) == 0) _indexFailed.value = _indexFailed.value + name
+        refresh()
+    }
+
+    /** Retry the search index for an area (Retry button). */
+    fun retryIndex(area: Area) {
+        val ctx = appContext ?: return
+        val b = area.bounds ?: return
+        if (area.name in _indexing.value) return
+        scope.launch { runIndex(OpenDashDb.get(ctx), area.name, b) }
+    }
 
     data class Download(
         val name: String,
@@ -93,7 +116,7 @@ object OfflineMaps {
                         override fun onStatus(status: OfflineRegionStatus?) {
                             if (status == null) { if (--pending == 0) publish(acc); return }
                             val count = appContext?.let { OpenDashDb.get(it).countOfflinePlaces(name) } ?: 0
-                            acc += Area(region.id, name, status.completedResourceSize, status.isComplete, count)
+                            acc += Area(region.id, name, status.completedResourceSize, status.isComplete, count, boundsOf(region))
                             if (--pending == 0) publish(acc)
                         }
 
@@ -130,10 +153,8 @@ object OfflineMaps {
             if (db.countOfflinePlaces(area.name) == 0) {
                 val region = regions[area.id] ?: return@forEach
                 val bounds = boundsOf(region) ?: return@forEach
-                scope.launch {
-                    OfflinePlaceIndexer.index(db, area.name, bounds)
-                    refresh()
-                }
+                if (area.name !in _indexing.value && area.name !in _indexFailed.value)
+                    scope.launch { runIndex(db, area.name, bounds) }
             }
         }
     }
@@ -154,6 +175,13 @@ object OfflineMaps {
         val metadata = JSONObject().put(KEY_NAME, cleanName).toString().toByteArray(Charsets.UTF_8)
         _download.value = Download(cleanName, 0, 0L)
         downloadBounds = bounds
+        // Offline ROUTING data for the same area (BRouter 5°×5° tiles, tens–hundreds of MB each),
+        // fetched alongside the map so the ride can be re-routed with no signal.
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val tiles = com.example.opendash.dash.nav.OfflineRouter.tilesFor(
+                bounds.latitudeSouth, bounds.longitudeWest, bounds.latitudeNorth, bounds.longitudeEast)
+            com.example.opendash.dash.nav.OfflineRouter.downloadTiles(context.applicationContext, tiles)
+        }
 
         mgr.createOfflineRegion(definition, metadata, object : OfflineManager.CreateOfflineRegionCallback {
             override fun onCreate(offlineRegion: OfflineRegion) {
@@ -172,12 +200,7 @@ object OfflineMaps {
                             val ctx = appContext
                             val bbox = downloadBounds
                             if (ctx != null && bbox != null) {
-                                scope.launch {
-                                    OfflinePlaceIndexer.index(
-                                        OpenDashDb.get(ctx), cleanName, bbox,
-                                    )
-                                    refresh()
-                                }
+                                scope.launch { runIndex(OpenDashDb.get(ctx), cleanName, bbox) }
                             }
                             downloadBounds = null
                             refresh()

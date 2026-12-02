@@ -56,6 +56,11 @@ data class DashUiState(
     val maneuver: String? = null,
     val maneuverType: com.example.opendash.dash.nav.ManeuverType? = null,
     val nextTurnM: Double? = null,
+    /** The turn right after the next one, when it comes soon after (for a "Then" hint). */
+    val thenManeuverType: com.example.opendash.dash.nav.ManeuverType? = null,
+    /** Where the next turn is, for the on-map turn label. */
+    val maneuverLat: Double? = null,
+    val maneuverLng: Double? = null,
     val hasGps: Boolean = false,
     val gpsStatus: GpsStatus = GpsStatus.LOST,
     val speedKmh: Int? = null,               // GPS ground speed for the preview's cluster mock
@@ -77,6 +82,8 @@ data class DashUiState(
     val wallpaperCropY: Float = 0f,
     val wallpaperGalleryCount: Int = 0,
     val wallpaperGalleryIndex: Int = 0,
+    /** Every wallpaper slot in gallery order (path + kind), for Settings thumbnails. */
+    val wallpaperGallery: List<Pair<String, DashWallpaperKind>> = emptyList(),
     val wallpaperSaving: Boolean = false,
     val wallpaperError: String? = null,
     val pendingPairingSsid: String? = null,
@@ -98,10 +105,15 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private val recorder     = com.example.opendash.data.RideRecorder()
     private val wallpaperStore = DashWallpaperStore(app)
     private val idleRenderer = DashIdleRenderer()
+    private val stopReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context?, i: android.content.Intent?) { disconnect() }
+    }
     private var recordJob: Job? = null
     private val tiles       = TileProvider(app, viewModelScope)
     private val location    = LocationTracker(app)
     private val mapRenderer = MapRenderer(tiles)
+    /** Phase 2 renderer (Settings → Dash map: MapLibre beta); null = map-pictures renderer. */
+    @Volatile private var mlRenderer: com.example.opendash.dash.video.MapLibreDashRenderer? = null
     private val powerManager = app.getSystemService(Application.POWER_SERVICE) as PowerManager
     private val mediaInfo = MediaInfoProvider(app)
     private val callController = CallController(app)
@@ -124,7 +136,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var route: Route? = null
     // Alternative route geometries drawn faded under the active route on the dash frame.
     @Volatile private var alternateRoutes: List<List<GeoPoint>> = emptyList()
-    @Volatile private var zoom = 15          // nav-level default zoom (between RE look and wide)
+    @Volatile private var zoom = 17          // street level, like the RE app's Google Maps on the dash
     @Volatile private var lastManualZoomAt = 0L   // joystick/button zoom pauses auto-zoom
     @Volatile private var headingUp = true
 
@@ -177,6 +189,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     // Frame cache (avoid the expensive redraw when nothing changed)
     private var frameBitmap: Bitmap? = null
     private var lastSignature = ""
+    /** Copy of the exact frame last sent to the dash — the Dash view preview shows this. */
+    private val _previewFrame = kotlinx.coroutines.flow.MutableStateFlow<Bitmap?>(null)
+    val previewFrame: kotlinx.coroutines.flow.StateFlow<Bitmap?> = _previewFrame
     private var lastRedrawAt = 0L
     @Volatile private var wallpaperFrameRevision = 0
 
@@ -184,10 +199,14 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         private const val FORCE_REDRAW_MS = 2_000L
         private const val TRAFFIC_REFRESH_MS = 120_000L   // live traffic re-fetch cadence
         private const val SMOOTH_TAU = 0.28      // camera smoothing time constant (s)
-        private const val FPS_MOVING = 4
-        private const val FPS_IDLE = 2
+        // Adaptive frame rate (dash-nav): start at 6, step on the dash's decode acks.
+        private const val FPS_START = 6
+        private const val FPS_MIN = 4
+        private const val FPS_MAX = 12
+        private const val FPS_ADAPT_MS = 3_000L
+        private const val KBPS_PER_FPS = 45_000
         private const val MUSIC_MODE_TIMEOUT_MS = 6_000L  // idle → auto-exit back to NORMAL
-        private const val DEFAULT_ZOOM = 15               // recenter/new-trip resets zoom to this
+        private const val DEFAULT_ZOOM = 17               // recenter/new-trip resets zoom to this
         private const val AUTO_ZOOM_HOLD_MS = 20_000L     // manual zoom pauses auto-zoom this long
 
         // Raw dash codes → logical joystick direction, during map projection.
@@ -244,6 +263,24 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // "Always show music" setting: pin the banner on, or fall back to the 6 s flash.
+        viewModelScope.launch {
+            com.example.opendash.data.NavSettings.musicAlwaysOn.collect { on ->
+                val flashing = System.currentTimeMillis() < showMediaOverlayUntilMs
+                _ui.update { it.copy(showMediaOverlay = on || flashing) }
+            }
+        }
+        // Notification "Stop" button → disconnect the dash.
+        androidx.core.content.ContextCompat.registerReceiver(app, stopReceiver,
+            android.content.IntentFilter(DashKeepAliveService.ACTION_USER_STOP),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        // The dash's own turn circle (RE-app style) on/off, from Settings.
+        viewModelScope.launch {
+            com.example.opendash.data.NavSettings.dashTurnCircle.collect { session.dashTurnCircle = it }
+        }
+        viewModelScope.launch {
+            com.example.opendash.data.NavSettings.roadNameOnDash.collect { session.roadNameOnDash = it }
+        }
         // Reflect the rider's stored dash WiFi config (SSID may be blank until discovered).
         _ui.value = _ui.value.copy(
             ssid = dashConfig.ssid,
@@ -284,7 +321,22 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             session.state.collect { state ->
                 refreshStage()
-                if (state == DashState.READY) startStream()
+                if (state == DashState.READY) { sessionBackoffMs = 2_000L; startStream() }
+                // Session died (auth failure, or the RX watchdog saw the dash go silent) while
+                // Wi-Fi is still up: retry with backoff 2 → 15 s, like dash-nav. Wi-Fi drops are
+                // handled by the Wi-Fi collector above.
+                if (state == DashState.ERROR && userWantsConnection) {
+                    sessionRetryJob?.cancel()
+                    sessionRetryJob = viewModelScope.launch {
+                        delay(sessionBackoffMs)
+                        sessionBackoffMs = (sessionBackoffMs * 2).coerceAtMost(15_000L)
+                        if (userWantsConnection &&
+                            session.state.value == DashState.ERROR &&
+                            wifiManager.state.value.status == WifiConnStatus.CONNECTED &&
+                            _ui.value.pendingPairingSsid == null
+                        ) connectSessionWhenSsidResolved()
+                    }
+                }
             }
         }
 
@@ -313,11 +365,11 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun handleCallButton(code: Int, call: IncomingCall): String =
-        // Directions mirror the on-screen button sides: RIGHT = green accept, LEFT = red decline/end.
+        // Same as dash-nav (proven on the dash): UP = answer, DOWN = reject / hang up.
         when (decodeDir(code)) {
-            JoyDir.RIGHT -> if (call.incoming) { answerCall(call); "Call answered" } else "In call"
-            JoyDir.LEFT -> { endCall(call); if (call.incoming) "Call declined" else "Call ended" }
-            else -> "Call — ◀ decline / accept ▶"   // everything else blocked during a call
+            JoyDir.UP -> if (call.incoming) { answerCall(call); "Call answered" } else "In call"
+            JoyDir.DOWN -> { endCall(call); if (call.incoming) "Call declined" else "Call ended" }
+            else -> "Call — ▲ answer / ▼ reject"   // everything else blocked during a call
         }
 
     private fun handleWallpaperButton(code: Int): String = when {
@@ -375,6 +427,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ── Connection ─────────────────────────────────────────────────────────
+
+    /** Phone-only navigation: GPS drives turn-by-turn/voice even without the dash connected. */
+    fun startNavEngine() { location.start() }
 
     fun connect() {
         userWantsConnection = true
@@ -616,6 +671,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 wallpaperCropY = info?.verticalBias ?: 0f,
                 wallpaperGalleryCount = gallery.size,
                 wallpaperGalleryIndex = if (index >= 0) index else 0,
+                wallpaperGallery = gallery.map { g -> g.path to g.kind },
                 wallpaperSaving = saving,
                 wallpaperError = error,
                 errorMessage = error ?: it.errorMessage,
@@ -623,8 +679,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** No route AND a wallpaper is set. Without a wallpaper, idle = free-roam map (the dash
+     *  would otherwise get a blank dark frame while the in-app preview shows the map). */
     private fun isIdleWallpaperMode(): Boolean =
-        destLat == null && destLng == null && route == null
+        destLat == null && destLng == null && route == null && !_ui.value.wallpaperPath.isNullOrBlank()
 
     private fun isNextWallpaperButton(code: Int): Boolean =
         code == 0x06 || code == 0x09 || code == 0x22
@@ -658,6 +716,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             destLatLng = if (lat != null && lng != null) lat to lng else null,
             routePoints = initialRoute?.geometry ?: emptyList(),
             routeCongestion = initialRoute?.congestion ?: emptyList(),
+            // Show distance + ETA immediately; the first GPS tick refines them.
+            remainingKm = initialRoute?.let { it.totalMeters / 1000.0 },
+            etaMinutes = initialRoute?.let { (it.totalSeconds / 60.0).toInt() },
             mapZoom = zoom,
             isCustomTrail = isCustomTrail,
             trailStart = trailStart,
@@ -677,6 +738,23 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         } else if (initialRoute != null) {
             tiles.prefetchRoute(initialRoute.geometry)
         }
+    }
+
+    /**
+     * Mid-ride route switch (rider tapped an alternative): keep the trip and destination,
+     * swap the line, congestion, progress and ETA. Other routes stay as alternatives.
+     */
+    fun switchRoute(newRoute: Route, all: List<Route>) {
+        route = newRoute
+        alternateRoutes = all.filter { it !== newRoute }.map { it.geometry }
+        progressM = 0.0
+        smoothEtaSec = 0.0; etaArrivalMs = 0L
+        _ui.value = _ui.value.copy(
+            hasRoute = true,
+            routePoints = newRoute.geometry,
+            routeCongestion = newRoute.congestion,
+        )
+        tiles.prefetchRoute(newRoute.geometry)
     }
 
     /** Drop the destination/route → free roam. The map keeps streaming and follows the rider. */
@@ -739,19 +817,41 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Video + nav loop ────────────────────────────────────────────────────
 
+    /** MapLibre repaints the whole frame on every move: give it the full 600 kbps (dash-nav's
+     *  proven ceiling) so moving frames stay sharp; map pictures scale with fps. */
+    private fun dashBitrate(fps: Int) =
+        if (mlRenderer != null) 600_000 else (fps * KBPS_PER_FPS).coerceIn(200_000, 600_000)
+    private var sessionRetryJob: Job? = null
+    @Volatile private var sessionBackoffMs = 2_000L
+    private val framesSent = java.util.concurrent.atomic.AtomicLong(0)
+
     private fun startStream() {
         val packetizer = RtpPacketizer { rtpPkt -> session.sendRtp(rtpPkt) }
-        val nalProc    = NalProcessor { nal, _ ->
-            packetizer.packetize(nal, endOfAU = true, wallClockMs = System.currentTimeMillis())
-        }
+        val nalProc    = NalProcessor()
         val onEncoded: (ByteArray, Boolean) -> Unit = { annexB, _ ->
-            nalProc.process(annexB)
+            // One encoder buffer = one frame: one RTP timestamp, marker bit on its last NAL.
+            val nals = nalProc.process(annexB)
+            if (nals.isNotEmpty()) {
+                val ts = System.currentTimeMillis()
+                nals.forEachIndexed { i, nal -> packetizer.packetize(nal, endOfAU = i == nals.lastIndex, wallClockMs = ts) }
+                framesSent.incrementAndGet()
+            }
             // Atomic update: this runs on the encoder's callback thread, concurrent with the
             // frame loop's _ui writes — a plain copy() read-modify-write would drop updates.
             _ui.update { it.copy(frameCount = it.frameCount + 1) }
         }
+        mlRenderer?.release(); mlRenderer = null
         encoder?.release()
-        encoder = DashEncoder(onEncoded).also { it.prepare() }
+        encoder = DashEncoder(onEncoded).also { it.prepare(); it.requestSync() }
+        if (com.example.opendash.data.NavSettings.dashMapLibre.value) encoder?.surface?.let { surf ->
+            mlRenderer = com.example.opendash.dash.video.MapLibreDashRenderer(
+                getApplication(), surf, DashEncoder.WIDTH, DashEncoder.HEIGHT,
+            ) { c, w, h ->
+                drawCallOverlay(c, w, h); drawMediaOverlay(c, w, h)
+                if (_ui.value.musicMode) drawMusicModeBadge(c, w, h)
+            }
+        }
+        framesSent.set(0)
 
         frameBitmap = Bitmap.createBitmap(DashEncoder.WIDTH, DashEncoder.HEIGHT, Bitmap.Config.ARGB_8888)
         lastSignature = ""
@@ -763,6 +863,11 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         location.location.value?.let { tiles.prefetch(it.latitude, it.longitude) }
 
         streamJob = viewModelScope.launch(Dispatchers.Default) {
+            var fps = FPS_START
+            var lastAdapt = System.currentTimeMillis()
+            var lastAcks = session.ackCount
+            var lastFrames = framesSent.get()
+            encoder?.setBitrate(dashBitrate(fps)); mlRenderer?.setMaxFps(fps)
             var lastPrefetch = 0L
             var lastWallpaperCycle = System.currentTimeMillis()
             var failures = 0
@@ -788,7 +893,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                     val bmp = frameBitmap
                     val enc = encoder
                     if (bmp != null && enc != null) {
-                        enc.renderFrame { canvas -> canvas.drawBitmap(bmp, 0f, 0f, null) }
+                        if (mlRenderer == null) enc.renderFrame { canvas -> canvas.drawBitmap(bmp, 0f, 0f, null) }
                         enc.drain()
                     }
                     failures = 0
@@ -807,15 +912,36 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                         // stream recovers. The fresh encoder re-emits SPS/PPS, which the
                         // NAL processor bundles into the next IDR for the dash decoder.
                         runCatching { encoder?.release() }
-                        encoder = runCatching { DashEncoder(onEncoded).also { it.prepare() } }
+                        nalProc.reset()   // hold video until the new encoder's first IDR
+                        encoder = runCatching { DashEncoder(onEncoded).also { it.prepare(); it.requestSync() } }
                             .onFailure { DebugLog.e("DashViewModel", { "Encoder rebuild failed" }, it) }
                             .getOrNull()
                         lastSignature = "" // force a full redraw on the next tick
                         failures = 0
                     }
                 }
-                // Dynamic pacing: buttery while moving, throttled when stopped (power).
-                delay(1000L / (if (camMoving) FPS_MOVING else FPS_IDLE))
+                // Adaptive pacing (dash-nav): every 3 s compare decode acks to frames sent.
+                // ≥92 % acked → +1 fps (max 12); <75 % → −2 fps (min 4). Bitrate follows.
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastAdapt >= FPS_ADAPT_MS) {
+                    val acks = session.ackCount; val frames = framesSent.get()
+                    val dF = frames - lastFrames; val dA = acks - lastAcks
+                    if (dF > 0) {
+                        val ratio = dA.toDouble() / dF
+                        val next = when {
+                            ratio >= 0.92 -> (fps + 1).coerceAtMost(FPS_MAX)
+                            ratio < 0.75 -> (fps - 2).coerceAtLeast(FPS_MIN)
+                            else -> fps
+                        }
+                        if (next != fps) {
+                            fps = next
+                            encoder?.setBitrate(dashBitrate(fps)); mlRenderer?.setMaxFps(fps)
+                            DebugLog.i("DashViewModel") { "Adaptive fps → $fps (ack ratio %.2f)".format(ratio) }
+                        }
+                    }
+                    lastAdapt = nowMs; lastAcks = acks; lastFrames = frames
+                }
+                delay(1000L / fps)
             }
         }
     }
@@ -838,6 +964,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         var remainingM: Double? = null
         var etaSec: Double? = null
         var nextManeuverForUi: com.example.opendash.dash.nav.Maneuver? = null
+        var thenForUi: com.example.opendash.dash.nav.Maneuver? = null
         var nextTurnM: Double? = null
         // Travel direction only, like Google Maps nav: trust the GPS bearing solely while
         // actually moving. When stationary the fused provider feeds the COMPASS into
@@ -852,6 +979,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             remainingM = ns.remainingM
             nextTurnM = ns.nextTurnM
             nextManeuverForUi = ns.nextManeuver
+            thenForUi = ns.nextManeuver?.let { nm ->
+                r.maneuvers.getOrNull(r.maneuvers.indexOf(nm) + 1)?.takeIf { it.cumulativeMeters - nm.cumulativeMeters < 400.0 }
+            }
             val headingKnown = loc.hasBearing() && loc.speed >= 1.5f
             val headingOff = headingKnown && angleDelta(loc.bearing, ns.heading) > 50f
             offRoute = when {
@@ -877,9 +1007,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 etaArrivalMs = nowMs + (smoothEtaSec * 1000).toLong()
                 lastArrivalCalcMs = nowMs
             }
-            // Feed the dash's own turn-by-turn widget with CORRECT distances (next-turn
-            // + total remaining) and real arrival time. Glyph stays CONTINUE until
-            // other codes are verified.
+            // Feed the dash's own turn circle (like the RE app): the next turn's icon,
+            // distance to it, total remaining and real arrival time.
             val (pv, pu) = toDashDistance(ns.nextTurnM)
             val (tv, tu) = toDashDistance(ns.remainingM)
             val arrival = java.util.Calendar.getInstance().apply {
@@ -888,7 +1017,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val etaHHMM = "%02d%02d".format(
                 arrival.get(java.util.Calendar.HOUR_OF_DAY), arrival.get(java.util.Calendar.MINUTE)
             )
-            session.updateNavInfo(DashCommands.NAV_MANEUVER_CONTINUE, pv, pu, tv, tu, etaHHMM)
+            session.updateNavInfo(DashCommands.dashGlyph(ns.nextManeuver?.type), pv, pu, tv, tu, etaHHMM)
             // Olive banner under the video band: per-step guidance text (like the RE
             // app's "towards Bypass Rd"), falling back to the destination between steps.
             val guidance = ns.nextManeuver?.instruction?.takeIf { it.isNotBlank() }
@@ -926,22 +1055,25 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             etaMinutes = etaSec?.let { (it / 60.0).toInt() },
             maneuver = nextManeuverForUi?.instruction,
             maneuverType = nextManeuverForUi?.type,
+            thenManeuverType = thenForUi?.type,
+            maneuverLat = nextManeuverForUi?.location?.lat,
+            maneuverLng = nextManeuverForUi?.location?.lng,
             nextTurnM = nextTurnM,
             offRoute = offRoute,
         )
 
         updateThermal()
 
-        // Speed-based auto-zoom, like the RE app's Google Nav camera: z15 in town, out to
-        // z13 at highway speed. Hysteresis gaps prevent flapping at the boundaries, and a
+        // Speed-based auto-zoom, like the RE app's Google Nav camera: z17 in town, out to
+        // z15 at highway speed. Hysteresis gaps prevent flapping at the boundaries, and a
         // manual joystick/button zoom pauses this for AUTO_ZOOM_HOLD_MS.
         if (loc != null && System.currentTimeMillis() - lastManualZoomAt > AUTO_ZOOM_HOLD_MS) {
             val vKmh = loc.speed * 3.6f
             val nz = when {
-                zoom >= 15 && vKmh >= 25f -> 14
-                zoom == 14 && vKmh >= 55f -> 13
-                zoom == 13 && vKmh <= 45f -> 14
-                zoom == 14 && vKmh <= 18f -> 15
+                zoom >= 17 && vKmh >= 25f -> 16
+                zoom == 16 && vKmh >= 55f -> 15
+                zoom == 15 && vKmh <= 45f -> 16
+                zoom == 16 && vKmh <= 18f -> 17
                 else -> zoom
             }
             if (nz != zoom) {
@@ -1029,6 +1161,15 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                     append((System.currentTimeMillis() - callActiveSinceMs) / 1000)
             }
             append(joyMusicMode)
+            append(dashNight(centerLat, centerLng))
+            append(com.example.opendash.data.NavSettings.ridersOnDash.value)
+            // Group riders moving → redraw (positions to ~10 m).
+            com.example.opendash.data.GroupRide.state.value.peers.forEach {
+                append(it.id); append((it.lat * 1e4).toInt()); append((it.lng * 1e4).toInt()); append(it.isStale)
+            }
+            // Close to a turn the icon flashes: redraw on each 0.5 s phase change.
+            _ui.value.nextTurnM?.let { d -> if (d < 100.0) append("blink${System.currentTimeMillis() / 500L}") }
+            append(_ui.value.offRoute)
         }
         val now = System.currentTimeMillis()
         if (sig != lastSignature || now - lastRedrawAt > FORCE_REDRAW_MS) {
@@ -1051,6 +1192,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun maybeRefreshTraffic(loc: android.location.Location?) {
         if (!com.example.opendash.data.NavSettings.liveTraffic.value) return
+        // Live traffic refresh is Google-only (per-ride call cost + best two-wheeler traffic).
+        if (com.example.opendash.data.ApiKeys.googleMaps.isBlank()) return
         val dLat = destLat; val dLng = destLng
         if (loc == null || dLat == null || dLng == null || route == null) return
         if (rerouting || refreshingTraffic) return
@@ -1105,7 +1248,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val bmp = frameBitmap ?: return
         val loc = location.location.value
-        if (route == null && destLat == null && destLng == null) {
+        if (isIdleWallpaperMode() && mlRenderer == null) {
             val canvas = Canvas(bmp)
             idleRenderer.draw(
                 canvas,
@@ -1116,6 +1259,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value.wallpaperFit,
             )
             drawCallOverlay(canvas, bmp.width, bmp.height)
+            _previewFrame.value = bmp.copy(Bitmap.Config.ARGB_8888, false)
             return
         }
         // Glanceable ETA — minutes remaining + a stable 12-hour arrival clock. Both come
@@ -1163,17 +1307,20 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             gpsWeak = gpsStatus == GpsStatus.WEAK,
             gpsLost = gpsStatus == GpsStatus.LOST,
             showMediaOverlay = _ui.value.showMediaOverlay,
+            night = dashNight(centerLat, centerLng),
             gpsTopOffset = run {
                 val hasMusic = _ui.value.showMediaOverlay && mediaInfo.nowPlaying.value != null
                 val hasNav = _ui.value.maneuver != null
                 if (hasMusic && hasNav) 58f else if (hasMusic || hasNav) 48f else 14f
             }
         )
+        mlRenderer?.let { it.update(frame); return }   // MapLibre path draws on the GPU
         val canvas = Canvas(bmp)
         mapRenderer.draw(canvas, frame)
         drawCallOverlay(canvas, bmp.width, bmp.height)
         drawMediaOverlay(canvas, bmp.width, bmp.height)
         if (_ui.value.musicMode) drawMusicModeBadge(canvas, bmp.width, bmp.height)
+        _previewFrame.value = bmp.copy(Bitmap.Config.ARGB_8888, false)
     }
 
     /** Small pill at the bottom of the round dash telling the rider the joystick is in
@@ -1185,7 +1332,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         val tw = badgeText.measureText(label)
         val padH = 12f; val padV = 6f
         val boxW = tw + padH * 2f; val boxH = badgeText.textSize + padV * 2f
-        val top = height * 0.80f
+        val top = height * 0.88f   // below the rider arrow (which now sits at 78%)
         val rect = android.graphics.RectF(cx - boxW / 2f, top, cx + boxW / 2f, top + boxH)
         canvas.drawRoundRect(rect, boxH / 2f, boxH / 2f, badgeBg)
         canvas.drawText(label, cx, top + padV + badgeText.textSize * 0.82f, badgeText)
@@ -1285,24 +1432,32 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun drawMediaOverlay(canvas: Canvas, width: Int, height: Int) {
-        val hasMusic = _ui.value.showMediaOverlay && mediaInfo.nowPlaying.value != null
+        val hasCall = CallInfoProvider.incomingCall.value != null
+        // A call REPLACES the music label (the call arc takes the outer ring).
+        val hasMusic = _ui.value.showMediaOverlay && mediaInfo.nowPlaying.value != null && !hasCall
         val hasNav = _ui.value.maneuver != null
         if (!hasMusic && !hasNav) return
         
+        // Centre of the dash's ROUND screen, not of the frame: the video fills the dome's full
+        // width from the top of the circle, so the circle's centre is (w/2, w/2) and its edge
+        // radius is w/2 (263 px). Arcs around this point hug the dash edge.
         val centerX = width / 2f
-        val centerY = height / 2f
+        val centerY = width / 2f
         
         if (hasMusic) {
             val track = mediaInfo.nowPlaying.value!!
             val title = if (track.title.length > 32) track.title.take(31) + "..." else track.title
-            val Rc = 134f
-            val artSize = 18f
-            val spacing = 6f
-            val edgePadding = 14f
+            // ~1.7x bigger music strip (readable on the dash); a bit lower so it clears the frame top.
+            val Rc = 243f   // strip (±21) sits flush against the dash edge (263)
+            val artSize = 30f
+            val spacing = 8f
+            val edgePadding = 18f
             
             mediaOverlayTitle.apply {
-                textSize = 10f
-                isFakeBoldText = true
+                textSize = 17f
+                // Real medium weight (not Android's fake bold): cleaner, still survives H.264.
+                isFakeBoldText = false
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             }
             val textWidth = mediaOverlayTitle.measureText(title)
             val totalLength = edgePadding * 2f + artSize + spacing + textWidth
@@ -1324,7 +1479,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val borderShader = android.graphics.SweepGradient(centerX, centerY, borderColors, positions)
             val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 27.5f
+                strokeWidth = 43.5f
                 strokeCap = android.graphics.Paint.Cap.BUTT
                 setShader(borderShader)
             }
@@ -1334,7 +1489,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val bgShader = android.graphics.SweepGradient(centerX, centerY, bgColors, positions)
             val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 26f
+                strokeWidth = 42f
                 strokeCap = android.graphics.Paint.Cap.BUTT
                 setShader(bgShader)
             }
@@ -1354,36 +1509,36 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 color = android.graphics.Color.WHITE
                 style = android.graphics.Paint.Style.FILL
             }
-            canvas.drawCircle(artX, artY, 9.5f, whitePaint)
+            canvas.drawCircle(artX, artY, 16f, whitePaint)
             
             if (track.art != null) {
                 canvas.save()
                 val clipPath = android.graphics.Path().apply {
-                    addCircle(artX, artY, 8f, android.graphics.Path.Direction.CW)
+                    addCircle(artX, artY, 14f, android.graphics.Path.Direction.CW)
                 }
                 canvas.clipPath(clipPath)
-                canvas.drawBitmap(track.art!!, null, android.graphics.RectF(artX - 8f, artY - 8f, artX + 8f, artY + 8f), null)
+                canvas.drawBitmap(track.art!!, null, android.graphics.RectF(artX - 14f, artY - 14f, artX + 14f, artY + 14f), null)
                 canvas.restore()
             }
             
             val textStart = startOffset + artSize + spacing
             mediaOverlayTitle.textAlign = android.graphics.Paint.Align.LEFT
             mediaOverlayTitle.color = 0xFF1E2022.toInt()
-            canvas.drawTextOnPath(title, arcPath, textStart, 3.5f, mediaOverlayTitle)
+            canvas.drawTextOnPath(title, arcPath, textStart, 6f, mediaOverlayTitle)
             
             if (hasNav) {
                 val dist = _ui.value.nextTurnM
                 val distText = dist?.let { if (it < 1000.0) "${it.toInt()} m" else "%.1f km".format(it / 1000.0) } ?: ""
-                val RcTbt = 110f
-                val iconSize = 15f
-                val tbtSpacing = 5f
-                val tbtEdgePadding = 12f
+                val RcTbt = 203f   // directly under the music strip (music 222-264, turn 184-222)
+                val iconSize = 26f
+                val tbtSpacing = 7f
+                val tbtEdgePadding = 16f
                 
                 val tbtTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = 0xFF1E2022.toInt()
-                    textSize = 8.5f
-                    isFakeBoldText = true
-                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                    textSize = 15f
+                    isFakeBoldText = false
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
                 }
                 val tbtTextWidth = tbtTextPaint.measureText(distText)
                 val tbtTotalLength = tbtEdgePadding * 2f + iconSize + tbtSpacing + tbtTextWidth
@@ -1405,7 +1560,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 val tbtBorderShader = android.graphics.SweepGradient(centerX, centerY, tbtBorderColors, tbtPositions)
                 val tbtBorderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 23.5f
+                    strokeWidth = 37.5f
                     strokeCap = android.graphics.Paint.Cap.BUTT
                     setShader(tbtBorderShader)
                 }
@@ -1415,7 +1570,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 val tbtBgShader = android.graphics.SweepGradient(centerX, centerY, tbtBgColors, tbtPositions)
                 val tbtBgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 22f
+                    strokeWidth = 36f
                     strokeCap = android.graphics.Paint.Cap.BUTT
                     setShader(tbtBgShader)
                 }
@@ -1431,25 +1586,25 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 val iconX = (centerX + RcTbt * Math.cos(tbtThetaRad)).toFloat()
                 val iconY = (centerY + RcTbt * Math.sin(tbtThetaRad)).toFloat()
                 
-                drawManeuverArrow(canvas, iconX - iconSize/2f, iconY - iconSize/2f, iconSize, _ui.value.maneuverType, 0xFF1E2022.toInt(), 2.5f)
+                drawManeuverArrow(canvas, iconX - iconSize/2f, iconY - iconSize/2f, iconSize, _ui.value.maneuverType, turnIconColor(), 4f)
                 
                 val tbtTextStart = tbtStartOffset + iconSize + tbtSpacing
                 tbtTextPaint.textAlign = android.graphics.Paint.Align.LEFT
-                canvas.drawTextOnPath(distText, tbtArcPath, tbtTextStart, 3.0f, tbtTextPaint)
+                canvas.drawTextOnPath(distText, tbtArcPath, tbtTextStart, 5.5f, tbtTextPaint)
             }
         } else {
             val dist = _ui.value.nextTurnM
             val distText = dist?.let { if (it < 1000.0) "${it.toInt()} m" else "%.1f km".format(it / 1000.0) } ?: ""
-            val Rc = 134f
-            val iconSize = 18f
-            val spacing = 6f
-            val edgePadding = 14f
+            val Rc = if (hasCall) 203f else 243f   // under the call arc during a call, else at the edge
+            val iconSize = 30f
+            val spacing = 8f
+            val edgePadding = 18f
             
             val tbtTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF1E2022.toInt()
-                textSize = 10f
-                isFakeBoldText = true
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                textSize = 18f
+                isFakeBoldText = false
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             }
             val textWidth = tbtTextPaint.measureText(distText)
             val totalLength = edgePadding * 2f + iconSize + spacing + textWidth
@@ -1471,7 +1626,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val borderShader = android.graphics.SweepGradient(centerX, centerY, borderColors, positions)
             val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 27.5f
+                strokeWidth = 43.5f
                 strokeCap = android.graphics.Paint.Cap.BUTT
                 setShader(borderShader)
             }
@@ -1481,7 +1636,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val bgShader = android.graphics.SweepGradient(centerX, centerY, bgColors, positions)
             val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 26f
+                strokeWidth = 42f
                 strokeCap = android.graphics.Paint.Cap.BUTT
                 setShader(bgShader)
             }
@@ -1497,12 +1652,30 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val iconX = (centerX + Rc * Math.cos(thetaRad)).toFloat()
             val iconY = (centerY + Rc * Math.sin(thetaRad)).toFloat()
             
-            drawManeuverArrow(canvas, iconX - iconSize/2f, iconY - iconSize/2f, iconSize, _ui.value.maneuverType, 0xFF1E2022.toInt(), 3.0f)
+            drawManeuverArrow(canvas, iconX - iconSize/2f, iconY - iconSize/2f, iconSize, _ui.value.maneuverType, turnIconColor(), 4.5f)
             
             val textStart = startOffset + iconSize + spacing
             tbtTextPaint.textAlign = android.graphics.Paint.Align.LEFT
-            canvas.drawTextOnPath(distText, arcPath, textStart, 3.5f, tbtTextPaint)
+            canvas.drawTextOnPath(distText, arcPath, textStart, 6.5f, tbtTextPaint)
         }
+    }
+
+    /** Turn-icon colour on the dash video — same rule as the in-app preview: flashes red/black
+     *  within 100 m of the turn (0.5 s phases, readable at 4-12 fps), amber when off route. */
+    private fun turnIconColor(): Int {
+        val d = _ui.value.nextTurnM
+        return when {
+            d != null && d < 100.0 ->
+                if ((System.currentTimeMillis() / 500L) % 2L == 0L) 0xFFFF3B30.toInt() else 0xFF1E2022.toInt()
+            _ui.value.offRoute -> 0xFFD97706.toInt()
+            else -> 0xFF1E2022.toInt()
+        }
+    }
+
+    /** Settings → Map look: Auto (sunset→sunrise here), Day, Night — also for the dash map. */
+    private fun dashNight(lat: Double, lng: Double): Boolean = when (com.example.opendash.data.NavSettings.mapMode.value) {
+        1 -> false; 2 -> true
+        else -> com.example.opendash.data.NavSettings.isNight(lat, lng)
     }
 
     private fun triggerMediaOverlay() {
@@ -1511,7 +1684,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             delay(6050L)
             val stillActive = System.currentTimeMillis() < showMediaOverlayUntilMs
-            if (!stillActive) {
+            if (!stillActive && !com.example.opendash.data.NavSettings.musicAlwaysOn.value) {
                 _ui.update { it.copy(showMediaOverlay = false) }
             }
         }
@@ -1520,7 +1693,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private val callArcName by lazy {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF1E2022.toInt()   // dark text on the frosted arc, matching the music title
-            textSize = 11f
+            textSize = 17f
             isFakeBoldText = true
         }
     }
@@ -1543,15 +1716,15 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     /** Incoming/active-call overlay on the dash frame — the SAME top-arc treatment as the
      *  music overlay, laid over the live map (no dim). Incoming: red decline (left) + caller
      *  + green accept (right). Active: red end (left) + "caller • duration".
-     *  Joystick mirrors the button sides: LEFT = decline/end, RIGHT = accept. */
+     *  Joystick: UP = answer, DOWN = decline/end (dash-nav mapping). */
     private fun drawCallOverlay(canvas: Canvas, width: Int, height: Int) {
         val call = CallInfoProvider.incomingCall.value ?: return
         val centerX = width / 2f
-        val centerY = height / 2f
-        val Rc = 134f
-        val iconD = 22f
-        val spacing = 7f
-        val edgePadding = 14f
+        val centerY = width / 2f   // dash circle centre (see drawMediaOverlay)
+        val Rc = 243f              // outer ring at the dash edge — replaces the music label
+        val iconD = 30f   // match the music label (art 30)
+        val spacing = 8f
+        val edgePadding = 18f
 
         val duration = if (!call.incoming && callActiveSinceMs > 0L)
             "  •  " + fmtCallDuration(System.currentTimeMillis() - callActiveSinceMs) else ""
@@ -1573,12 +1746,12 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         val positions = floatArrayOf(0f, maxOf(0f, fStart), fCenter, fEnd, 1f)
         val borderColors = intArrayOf(0x00FFFFFF, 0x00FFFFFF, 0x4DFFFFFF.toInt(), 0x00FFFFFF, 0x00FFFFFF)
         canvas.drawPath(arcPath, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE; strokeWidth = 30f; strokeCap = android.graphics.Paint.Cap.BUTT
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 43.5f; strokeCap = android.graphics.Paint.Cap.BUTT
             shader = android.graphics.SweepGradient(centerX, centerY, borderColors, positions)
         })
         val bgColors = intArrayOf(0x00FFFFFF, 0x00FFFFFF, 0xE6FFFFFF.toInt(), 0x00FFFFFF, 0x00FFFFFF)
         canvas.drawPath(arcPath, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE; strokeWidth = 28f; strokeCap = android.graphics.Paint.Cap.BUTT
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 42f; strokeCap = android.graphics.Paint.Cap.BUTT
             shader = android.graphics.SweepGradient(centerX, centerY, bgColors, positions)
         })
 
@@ -1599,7 +1772,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         placeIcon(startOffset + iconD / 2f, 0xFFFF3B30.toInt(), callIconEnd)
         // Caller (+ duration) text, curved along the arc after the left icon.
         callArcName.textAlign = android.graphics.Paint.Align.LEFT
-        canvas.drawTextOnPath(label, arcPath, startOffset + iconD + spacing, 4f, callArcName)
+        canvas.drawTextOnPath(label, arcPath, startOffset + iconD + spacing, 6f, callArcName)
         // Right = accept, green — only while ringing.
         if (call.incoming) placeIcon(startOffset + contentWidth - iconD / 2f, 0xFF34C759.toInt(), callIconAccept)
     }
@@ -1683,9 +1856,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private fun teardown() {
         streamJob?.cancel(); streamJob = null
         stopMediaForwarding()
+        mlRenderer?.release(); mlRenderer = null
         encoder?.release(); encoder = null
         idleRenderer.release()
-        frameBitmap?.recycle(); frameBitmap = null
+        frameBitmap?.recycle(); frameBitmap = null; _previewFrame.value = null
     }
 
     private fun startMediaForwarding() {
@@ -1697,6 +1871,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                         media?.title,
                         media?.album.orEmpty(),
                         media?.artist.orEmpty(),
+                        media?.isPlaying ?: false,
                     )
                 }
             }
@@ -1724,13 +1899,24 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         session.updateCall(null)
     }
 
+    /** Fire a call app's Answer/Decline notification button. Android 14+ blocks the screen it
+     *  opens (e.g. WhatsApp's call UI) unless the sender explicitly allows the background
+     *  start — without this, "answer" silently did nothing and the call was missed. */
+    private fun sendCallAction(pi: android.app.PendingIntent) {
+        val opts = android.app.ActivityOptions.makeBasic().apply {
+            if (android.os.Build.VERSION.SDK_INT >= 34) setPendingIntentBackgroundActivityStartMode(
+                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }.toBundle()
+        pi.send(getApplication(), 0, null, null, null, null, opts)
+    }
+
     fun answerCall(call: IncomingCall) {
-        val handled = call.answerIntent?.let { runCatching { it.send() }.isSuccess } ?: false
+        val handled = call.answerIntent?.let { runCatching { sendCallAction(it) }.isSuccess } ?: false
         if (!handled) callController.answer()
     }
 
     fun endCall(call: IncomingCall) {
-        val handled = call.declineIntent?.let { runCatching { it.send() }.isSuccess } ?: false
+        val handled = call.declineIntent?.let { runCatching { sendCallAction(it) }.isSuccess } ?: false
         if (!handled) callController.hangup()
     }
 
@@ -1757,6 +1943,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().unregisterReceiver(stopReceiver) }
         super.onCleared()
         mediaInfo.stop()
         stopRecording()        // save the in-progress ride if the app is closed mid-session

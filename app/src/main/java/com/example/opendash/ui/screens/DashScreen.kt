@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -117,6 +118,7 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
     val ui by vm.ui.collectAsState()
     val nowPlaying by vm.nowPlaying.collectAsState()
     val incomingCall by vm.incomingCall.collectAsState()
+    val liveFrame by vm.previewFrame.collectAsState()
     val context = LocalContext.current
 
     // WiFi network request (13+: NEARBY_WIFI_DEVICES) + GPS for the map
@@ -178,47 +180,31 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(18.dp)
-            .padding(bottom = 100.dp),
+            .padding(bottom = 190.dp),   // clear the floating dock
     ) {
 
         ScreenHeader(
             title = "Dash view",
             trailing = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (streaming && ui.thermal != "OK") {
-                        OpenDashChip(
-                            ui.thermal,
-                            if (ui.thermal == "Warm") ChipTone.Warn else ChipTone.Alert,
-                        )
-                    }
                     when (ui.stage) {
-                        ConnStage.STREAMING -> OpenDashChip("Connected", ChipTone.Gold, dot = true, onClick = { vm.disconnect() })
+                        ConnStage.STREAMING -> DashConnPill("Connected", UrgOk) { vm.disconnect() }
                         ConnStage.WIFI,
-                        ConnStage.AUTH      -> OpenDashChip("Connecting…", ChipTone.Neutral, onClick = { vm.disconnect() })
+                        ConnStage.AUTH      -> DashConnPill("Connecting…", UrgSoon) { vm.disconnect() }
                         ConnStage.ERROR,
-                        ConnStage.OFFLINE   -> OpenDashChip(
+                        ConnStage.OFFLINE   -> DashConnPill(
                             label = "Connect",
-                            tone = ChipTone.Alert,
-                            icon = OpenDashIcons.Wifi,
+                            dot = null,
                             onClick = {
-                                runCatching {
-                                    val wifi = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-                                    if (wifi != null && !wifi.isWifiEnabled) {
-                                        @Suppress("DEPRECATION")
-                                        wifi.isWifiEnabled = true
-                                    }
-                                }
-                                runCatching {
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                        val intent = android.content.Intent("android.settings.panel.action.WIFI")
-                                        context.startActivity(intent)
-                                    } else {
-                                        val intent = android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
-                                        context.startActivity(intent)
-                                    }
-                                }.onFailure {
+                                // Only send the rider to Wi-Fi settings when Wi-Fi is OFF. OpenDash
+                                // joins the dash itself as a local-only network; joining it from the
+                                // settings list makes it the phone's default and kills mobile internet.
+                                val wifi = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                                if (wifi != null && !wifi.isWifiEnabled) {
                                     runCatching {
-                                        val intent = android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                        val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+                                            android.content.Intent("android.settings.panel.action.WIFI")
+                                        else android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
                                         context.startActivity(intent)
                                     }
                                 }
@@ -290,7 +276,7 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
             if (streaming) {
                 Box(
                     Modifier
-                        .size(300.dp)
+                        .fillMaxWidth().aspectRatio(1f)
                         .clip(RoundedCornerShape(percent = 50))
                         .background(Brush.radialGradient(listOf(GoldGlow, Color.Transparent), radius = 200f))
                 )
@@ -300,7 +286,7 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
             // cluster firmware's own UI, mocked below so the preview matches the bike.
             Box(
                 modifier = Modifier
-                    .size(272.dp)
+                    .fillMaxWidth().aspectRatio(1f)   // full app width
                     .clip(CircleShape)
                     .background(Color(0xFF07090A))
                     .border(6.dp, Color(0xFF0D0F10), CircleShape)
@@ -317,7 +303,12 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                     // GPS travel bearing takes over for both.
                     val deviceAzimuth by rememberDeviceAzimuth()
                     val stationary = (ui.speedKmh ?: 0) < 5
-                    OpenDashMap(
+                    // Streaming: show the EXACT frame sent to the dash (map, arrow, labels).
+                    val live = liveFrame
+                    if (live != null) androidx.compose.foundation.Image(
+                        live.asImageBitmap(), "Dash frame", Modifier.fillMaxSize(),
+                        contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                    ) else OpenDashMap(
                         riderLat = ui.riderLat,
                         riderLng = ui.riderLng,
                         dest = ui.destLatLng,
@@ -358,7 +349,8 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                 )
 
                 // Overlay Next-turn Arrow icon on top of the Map view, inside the circle
-                ui.maneuver?.let { mv ->
+                // (only for the stand-in map — the live frame already carries these overlays)
+                if (liveFrame == null) ui.maneuver?.let { mv ->
                     val arrowIcon = when (ui.maneuverType) {
                         com.example.opendash.dash.nav.ManeuverType.TURN_LEFT,
                         com.example.opendash.dash.nav.ManeuverType.SHARP_LEFT -> OpenDashIcons.TurnLeft
@@ -635,7 +627,7 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                     }
                 }
                 // Incoming/active call — arc overlay on the round dash, matching the dash video frame.
-                incomingCall?.let { activeCall -> CallDashArc(activeCall) }
+                if (liveFrame == null) incomingCall?.let { activeCall -> CallDashArc(activeCall) }
             }
 
             // The map always follows the rider; recenter is the only manual map control
@@ -649,14 +641,6 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
 
-            // Rider-marker style toggle (bike ⇄ arrow). Shows the icon of the OTHER
-            // style — tap to switch the marker inside the map.
-            OpenDashIconBtn(
-                if (bikeMarker) OpenDashIcons.Navi else OpenDashIcons.Motor,
-                onClick = { com.example.opendash.data.NavSettings.setBikeMarker(context, !bikeMarker) },
-                size = 44.dp,
-                modifier = Modifier.align(Alignment.TopEnd),
-            )
         }
 
 
@@ -673,122 +657,50 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
 
         Spacer(Modifier.height(14.dp))
 
-        // Live info strip — real remaining distance, ETA + satellite toggle
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(
-                Triple(
-                    ui.remainingKm?.let { if (it >= 10) "%.0f".format(it) else "%.1f".format(it) } ?: "—",
-                    if (ui.remainingKm != null) "km" else "", "Remaining",
-                ),
-                ui.etaMinutes.let { mins ->
-                    when {
-                        mins == null -> Triple("—", "", "ETA")
-                        mins >= 60   -> Triple("${mins / 60}h ${mins % 60}m", "", "ETA")
-                        else         -> Triple("$mins", "min", "ETA")
-                    }
-                },
-            ).forEach { (v, u, k) ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Surf1)
-                        .padding(vertical = 5.dp, horizontal = 6.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.Center) {
-                        Text(v, color = TextHi, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistMonoFamily)
-                        if (u.isNotEmpty()) {
-                            Spacer(Modifier.width(3.dp))
-                            Text(u, color = TextLo, fontSize = 9.5.sp, fontFamily = GeistMonoFamily, modifier = Modifier.padding(bottom = 1.dp))
-                        }
-                    }
-                    Text(k, color = TextLo, fontSize = 9.5.sp, fontFamily = GeistFamily, modifier = Modifier.padding(top = 1.dp))
-                }
-            }
+        // Trip stats — one card, two columns.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surface).padding(vertical = 16.dp),
+        ) {
+            val km = ui.remainingKm?.let { if (it >= 10) "%.0f km".format(it) else "%.1f km".format(it) }
+            val left = ui.etaMinutes?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "$it min" }
+            DashStat(km ?: "—", "Remaining", Modifier.weight(1f))
+            Box(Modifier.width(1.dp).height(34.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            DashStat(left ?: "—", "Time left", Modifier.weight(1f))
+        }
 
-            // Satellite toggle tile, in the slot the zoom readout used to occupy.
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (satellite) GoldTint else Surf1)
-                    .clickable { satellite = !satellite }
-                    .padding(vertical = 5.dp, horizontal = 6.dp),
-            ) {
-                Icon(OpenDashIcons.Layers, null, tint = if (satellite) Gold else TextMid, modifier = Modifier.size(17.dp))
-                Text("Satellite", color = if (satellite) Gold else TextLo, fontSize = 9.5.sp, fontFamily = GeistFamily, modifier = Modifier.padding(top = 1.dp))
+        Spacer(Modifier.height(14.dp))
+
+        // What the dash shows — voice, basemap, rider marker.
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surface).padding(16.dp),
+        ) {
+            FieldLabel("Voice")
+            Segmented(
+                listOf("Silent", "Chime", "Voice"),
+                selected = when (voiceMode) { VoiceMode.OFF -> 0; VoiceMode.CHIME -> 1; else -> 2 },
+            ) { i -> voiceManager.setMode(listOf(VoiceMode.OFF, VoiceMode.CHIME, VoiceMode.FULL)[i]) }
+            Spacer(Modifier.height(14.dp))
+            FieldLabel("Map")
+            Segmented(listOf("Standard", "Satellite"), selected = if (satellite) 1 else 0) { satellite = it == 1 }
+            Spacer(Modifier.height(14.dp))
+            FieldLabel("Group riders on dash")
+            val ridersOn by com.example.opendash.data.NavSettings.ridersOnDash.collectAsState()
+            Segmented(listOf("Show", "Hide"), selected = if (ridersOn) 0 else 1) {
+                com.example.opendash.data.NavSettings.setRidersOnDash(context, it == 0)
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        // ── Compact icon-chip controls ──
-        val chipMod: @Composable (Boolean, () -> Unit) -> Modifier = { active, onClick ->
-            Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (active) GoldTint else Surf1)
-                .clickable { onClick() }
-                .padding(vertical = 8.dp)
-        }
-
-        // Sound selector: 3 icon chips (Off / Chime / Voice)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            val isOff   = voiceMode == VoiceMode.OFF
-            val isChime = voiceMode == VoiceMode.CHIME
-            val isFull  = voiceMode == VoiceMode.FULL
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = chipMod(isOff) { voiceManager.setMode(VoiceMode.OFF) }
-            ) {
-                Icon(OpenDashIcons.SpeakerOff, null, tint = if (isOff) Gold else TextMid, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.height(3.dp))
-                Text("Silent", color = if (isOff) Gold else TextLo, fontSize = 10.sp, fontFamily = GeistFamily, fontWeight = FontWeight.Medium)
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = chipMod(isChime) { voiceManager.setMode(VoiceMode.CHIME) }
-            ) {
-                Icon(OpenDashIcons.Bell, null, tint = if (isChime) Gold else TextMid, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.height(3.dp))
-                Text("Chime", color = if (isChime) Gold else TextLo, fontSize = 10.sp, fontFamily = GeistFamily, fontWeight = FontWeight.Medium)
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = chipMod(isFull) { voiceManager.setMode(VoiceMode.FULL) }
-            ) {
-                Icon(OpenDashIcons.Speaker, null, tint = if (isFull) Gold else TextMid, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.height(3.dp))
-                Text("Voice", color = if (isFull) Gold else TextLo, fontSize = 10.sp, fontFamily = GeistFamily, fontWeight = FontWeight.Medium)
-            }
-        }
-
-        // Exit navigation → free roam (keeps streaming, just drops the route)
-        if (streaming && ui.destinationName != null) {
-            Spacer(Modifier.height(16.dp))
-            OpenDashBtn(
-                "Exit navigation",
-                onClick = { vm.exitNavigation() },
-                icon = OpenDashIcons.Navi,
-                variant = BtnVariant.Ghost,
-                size = BtnSize.Md,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        // Disconnect button when streaming
+        // Exit navigation + Disconnect side by side (half each), above the floating dock.
         if (streaming) {
-            Spacer(Modifier.height(20.dp))
-            OpenDashBtn(
-                "Disconnect",
-                onClick = { vm.disconnect() },
-                icon = OpenDashIcons.Power,
-                variant = BtnVariant.Danger,
-                size = BtnSize.Md,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (ui.destinationName != null)
+                    PillButton("Exit navigation", Modifier.weight(1f).height(52.dp), dark = true) { vm.exitNavigation() }
+                PillButton("Disconnect", Modifier.weight(1f).height(52.dp), dark = false, textColor = Color(0xFFD64545)) { vm.disconnect() }
+            }
         }
     }
 }
@@ -978,5 +890,36 @@ private fun CallDashArc(call: IncomingCall) {
             }
             if (call.incoming) place(startOffset + contentWidth - iconD / 2f, 0xFF34C759.toInt(), acceptBmp)
         }
+    }
+}
+
+/** Header connection pill: ink, with a status dot (or a lime wifi badge when offline). */
+@Composable
+private fun DashConnPill(label: String, dot: Color?, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clip(CircleShape).inkEdge().background(Ink).clickable { onClick() }
+            .padding(start = if (dot != null) 14.dp else 16.dp, end = if (dot != null) 16.dp else 5.dp, top = 5.dp, bottom = 5.dp),
+    ) {
+        if (dot != null) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(label, color = OnInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont,
+            modifier = Modifier.padding(vertical = if (dot != null) 7.dp else 0.dp))
+        if (dot == null) {
+            Spacer(Modifier.width(10.dp))
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(30.dp).clip(CircleShape).background(Lime)) {
+                Icon(OpenDashIcons.Wifi, null, tint = Ink, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashStat(value: String, label: String, modifier: Modifier) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
+        Text(value, color = MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = AppFont, modifier = Modifier.padding(top = 2.dp))
     }
 }

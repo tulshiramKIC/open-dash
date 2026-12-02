@@ -42,6 +42,8 @@ object GroupRide {
     private const val TAG = "GroupRide"
     private const val PREFS = "group_ride"
     private const val KEY_NAME = "rider_name"
+    private const val KEY_LAST_CODE = "last_ride_code"
+    private const val KEY_OWNED = "owned_ride_codes"   // rides this phone created = it hosts them
     private const val KEY_DEVICE_ID = "device_id"
 
     /** No ambiguous chars (0/O, 1/I/L) — the code is read aloud in helmets. */
@@ -53,11 +55,12 @@ object GroupRide {
     private const val PUBLISH_INTERVAL_MS = 5_000L
     private const val EVENT_POS = "pos"
     private const val EVENT_BYE = "bye"
+    private const val EVENT_KICK = "kick"
 
     /** Peer older than this renders greyed-out ("last seen…"). */
     const val STALE_MS = 20_000L
     /** Peer older than this is dropped from the list entirely. */
-    private const val EXPIRE_MS = 5 * 60_000L
+    private const val EXPIRE_MS = 2 * 60_000L   // gone riders leave the list after 2 min
 
     data class Peer(
         val id: String,
@@ -79,6 +82,10 @@ object GroupRide {
         /** Other riders only (self excluded), most recently updated first. */
         val peers: List<Peer> = emptyList(),
         val error: String? = null,
+        /** Last ride this phone was in — rides never expire, so it can be rejoined any time. */
+        val lastCode: String? = null,
+        /** This phone created the ride: it may remove riders. */
+        val isOwner: Boolean = false,
     )
 
     val isConfigured: Boolean
@@ -92,8 +99,14 @@ object GroupRide {
     private var deviceId: String = ""
     private var channel: RealtimeChannel? = null
     private var rideJob: Job? = null
+    private var leaveJob: Job? = null   // channel teardown; a rejoin waits for it
     private var tracker: LocationTracker? = null
     private val peersById = LinkedHashMap<String, Peer>()
+    @Volatile private var hostId: String? = null              // who created the ride (from their pos "host" flag)
+    private val kickedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun ownsRide(code: String) = prefs()?.getStringSet(KEY_OWNED, emptySet())?.contains(code) == true
 
     // Rebuilt when the keys change (Settings → API Keys), so no app restart is needed.
     private var cachedClient: io.github.jan.supabase.SupabaseClient? = null
@@ -114,7 +127,10 @@ object GroupRide {
         deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
             prefs.edit().putString(KEY_DEVICE_ID, it).apply()
         }
-        _state.value = _state.value.copy(riderName = prefs.getString(KEY_NAME, "") ?: "")
+        _state.value = _state.value.copy(
+            riderName = prefs.getString(KEY_NAME, "") ?: "",
+            lastCode = prefs.getString(KEY_LAST_CODE, null),
+        )
     }
 
     fun setRiderName(name: String) {
@@ -126,6 +142,7 @@ object GroupRide {
 
     fun createRide(): String {
         val code = (1..CODE_LENGTH).map { CODE_ALPHABET.random() }.joinToString("")
+        prefs()?.let { p -> p.edit().putStringSet(KEY_OWNED, (p.getStringSet(KEY_OWNED, emptySet()) ?: emptySet()) + code).apply() }
         joinRide(code)
         return code
     }
@@ -141,10 +158,13 @@ object GroupRide {
             return
         }
         leaveRide()   // at most one ride at a time
-        _state.value = _state.value.copy(connecting = true, code = code, error = null)
+        _state.value = _state.value.copy(connecting = true, code = code, error = null, lastCode = code, isOwner = ownsRide(code))
+        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(KEY_LAST_CODE, code)?.apply()
+        val previousTeardown = leaveJob
 
         rideJob = scope.launch {
             try {
+                previousTeardown?.join()   // old channel fully removed before re-subscribing (same code)
                 val ch = client.channel("ride-$code")
                 channel = ch
 
@@ -154,6 +174,9 @@ object GroupRide {
                 }
                 launch {
                     ch.broadcastFlow<JsonObject>(event = EVENT_BYE).collect { onBye(it) }
+                }
+                launch {
+                    ch.broadcastFlow<JsonObject>(event = EVENT_KICK).collect { onKick(it) }
                 }
 
                 ch.subscribe(blockUntilSubscribed = true)
@@ -174,6 +197,8 @@ object GroupRide {
                     prunePeers()
                     delay(PUBLISH_INTERVAL_MS)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e   // left / switched ride on purpose — not an error, and don't touch the new ride's state
             } catch (e: Exception) {
                 DebugLog.w(TAG) { "ride failed: ${e.message}" }
                 appContext?.let {
@@ -199,16 +224,17 @@ object GroupRide {
             )
         }
         channel = null
-        peersById.clear()
+        peersById.clear(); kickedIds.clear(); hostId = null
         if (ch != null) {
-            scope.launch {
+            // Only this phone leaves: others stay in the channel; the code keeps working.
+            leaveJob = scope.launch {
                 runCatching {
                     ch.broadcast(EVENT_BYE, buildJsonObject { put("id", deviceId) })
                     client.realtime.removeChannel(ch)
                 }
             }
         }
-        _state.value = _state.value.copy(active = false, connecting = false, code = null, peers = emptyList())
+        _state.value = _state.value.copy(active = false, connecting = false, code = null, peers = emptyList(), isOwner = false)
     }
 
     private suspend fun publishPosition(ch: RealtimeChannel, t: LocationTracker) {
@@ -220,6 +246,7 @@ object GroupRide {
                 buildJsonObject {
                     put("id", deviceId)
                     put("n", name)
+                    put("host", _state.value.isOwner)
                     put("lat", loc.latitude)
                     put("lng", loc.longitude)
                     put("brg", if (loc.hasBearing()) loc.bearing else 0f)
@@ -233,7 +260,8 @@ object GroupRide {
     private fun onPos(msg: JsonObject) {
         runCatching {
             val id = msg["id"]?.jsonPrimitive?.content ?: return
-            if (id == deviceId) return
+            if (id == deviceId || id in kickedIds) return
+            if (msg["host"]?.jsonPrimitive?.content == "true") hostId = id
             val peer = Peer(
                 id = id,
                 name = msg["n"]?.jsonPrimitive?.content ?: "Rider",
@@ -251,6 +279,36 @@ object GroupRide {
 
     private fun onBye(msg: JsonObject) {
         val id = msg["id"]?.jsonPrimitive?.content ?: return
+        synchronized(peersById) { peersById.remove(id) }
+        pushPeers()
+    }
+
+    /** Owner only: remove a rider. Their phone leaves the ride; everyone else hides them. */
+    fun removeRider(id: String) {
+        val ch = channel ?: return
+        if (!_state.value.isOwner) return
+        kickedIds += id
+        synchronized(peersById) { peersById.remove(id) }
+        pushPeers()
+        scope.launch {
+            runCatching { ch.broadcast(EVENT_KICK, buildJsonObject { put("id", id); put("by", deviceId) }) }
+                .onFailure { DebugLog.w(TAG) { "kick failed: ${it.message}" } }
+        }
+    }
+
+    private fun onKick(msg: JsonObject) {
+        val id = msg["id"]?.jsonPrimitive?.content ?: return
+        val by = msg["by"]?.jsonPrimitive?.content ?: return
+        if (by != hostId) return   // only the ride's host can remove riders
+        if (id == deviceId) {
+            scope.launch {
+                leaveRide()
+                prefs()?.edit()?.remove(KEY_LAST_CODE)?.apply()
+                _state.value = _state.value.copy(lastCode = null, error = "The ride host removed you from the ride")
+            }
+            return
+        }
+        kickedIds += id
         synchronized(peersById) { peersById.remove(id) }
         pushPeers()
     }

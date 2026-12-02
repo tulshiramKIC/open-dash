@@ -1,5 +1,9 @@
 package com.example.opendash.ui.screens
 
+import androidx.compose.ui.draw.shadow
+
+import androidx.compose.foundation.horizontalScroll
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,6 +12,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,16 +90,35 @@ fun RouteScreen(
     var activeDragIdx by remember { mutableStateOf(-1) }
     var satellite by rememberSaveable { mutableStateOf(false) }
     var recenterKey by remember { mutableStateOf(0) }
+    // While riding: follow the rider (heading-up, chevron) unless the rider asked for an overview.
+    var navOverview by remember { mutableStateOf(false) }
     var showGroupRide by remember { mutableStateOf(false) }
     val groupRideState by com.example.opendash.data.GroupRide.state.collectAsState()
     // Measured height of the route bottom sheet — the floating map controls sit just
     // above it (a fixed offset overlaps the search card on tall sheets/small screens).
     val density = androidx.compose.ui.platform.LocalDensity.current
     var sheetHeight by remember { mutableStateOf(0.dp) }
+    var idleHeight by remember { mutableStateOf(0.dp) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    // Search + routing need Mapbox or Google. Until one is set, Navigate leads with a card
+    // offering to add the key or to share a place from Google Maps instead.
+    val keyUser by com.example.opendash.data.ApiKeys.user.collectAsState()
+    val hasRoutingKey = remember(keyUser) {
+        com.example.opendash.data.ApiKeys.mapbox.isNotBlank() || com.example.opendash.data.ApiKeys.googleMaps.isNotBlank()
+    }
+    var keyCardDismissed by rememberSaveable { mutableStateOf(false) }
+    // A key just got added while a "no key" preview is open: route straight away.
+    LaunchedEffect(hasRoutingKey) {
+        if (hasRoutingKey && routeState.routeError == "no_key") routeViewModel.retryRoute()
+    }
+    var showKeySheet by remember { mutableStateOf(false) }
 
-    val dashViewModel: com.example.opendash.viewmodel.DashViewModel = viewModel()
+    // The activity-scoped DashViewModel: the one actually streaming to the dash (a
+    // screen-scoped copy would end or switch routes on a ride that isn't running).
+    val dashViewModel: com.example.opendash.viewmodel.DashViewModel = viewModel(viewModelStoreOwner = findActivity(ctx))
     val dashUi by dashViewModel.ui.collectAsState()
     val isActiveNavigation = routeState.navigating
+    LaunchedEffect(isActiveNavigation) { if (isActiveNavigation) dashViewModel.startNavEngine() }
 
     var showStartAlert by remember { mutableStateOf(false) }
     var showedStartAlert by rememberSaveable { mutableStateOf(false) }
@@ -153,6 +178,9 @@ fun RouteScreen(
 
     val canStart = dest?.lat != null && dest.lng != null && !routeState.isResolving
     val inRoutePreview = dest != null || routeState.isResolving
+    // Idle explore: nothing picked, not typing, not choosing a stop, not recording.
+    val idleExplore = !isActiveNavigation && !inRoutePreview && searchingForStopIndex < 0 && !isSearchingDestination &&
+        !routeState.isRecordingRoute && !routeState.isPreparingRouteRecording
 
     LaunchedEffect(sent) {
         if (sent) {
@@ -168,11 +196,10 @@ fun RouteScreen(
     }
 
     val onBackAction = {
-        if (routeState.isCustomTrail) {
-            exitPreview()
-            onNavigateToTrails()
-        } else {
-            exitPreview()
+        when {
+            routeState.isCustomTrail -> { exitPreview(); onNavigateToTrails() }
+            routeViewModel.returnHome -> { routeViewModel.returnHome = false; exitPreview(); onBack() }
+            else -> exitPreview()
         }
     }
 
@@ -190,11 +217,23 @@ fun RouteScreen(
         } else if (routeState.isCustomTrail) {
             exitPreview()
             onNavigateToTrails()
+        } else if (routeViewModel.returnHome) {
+            routeViewModel.returnHome = false
+            exitPreview()
+            onBack()
         } else {
             exitPreview()
         }
     }
     // When active navigation is on, back handler just collapses search if open, otherwise no-op.
+    // Record-trail setup is a one-off screen: back returns to Trails, and leaving the
+    // Navigate tab any other way also drops it, so it never lingers on the tab.
+    BackHandler(enabled = routeState.isPreparingRouteRecording && !routeState.isRecordingRoute) {
+        routeViewModel.cancelRecordingPrep()
+        onNavigateToTrails()
+    }
+    DisposableEffect(Unit) { onDispose { routeViewModel.cancelRecordingPrep() } }
+
     BackHandler(enabled = isActiveNavigation && isSearchingDestination) {
         isSearchingDestination = false
     }
@@ -212,17 +251,46 @@ fun RouteScreen(
             val dotBearing =
                 if ((dashUi.speedKmh ?: 0) < 5) deviceAzimuth else dashUi.riderBearing
             OpenDashMap(
+                // Fit routes into the area between the from/to card and the bottom sheet.
+                // Fit area: preview = between from/to card and sheet; ride overview = between
+                // the turn card and the speed/strip panels.
+                fitTopDp = when { isActiveNavigation && navOverview -> 150; inRoutePreview && !isActiveNavigation -> 190; else -> 0 },
+                fitBottomDp = when { isActiveNavigation && navOverview -> 200; inRoutePreview && !isActiveNavigation -> sheetHeight.value.toInt(); else -> 0 },
                 riderLat = riderLoc?.latitude,
                 riderLng = riderLoc?.longitude,
                 dest = dest?.let { d -> if (d.lat != null && d.lng != null) d.lat to d.lng else null },
                 routePoints = routeState.route?.geometry.orEmpty(),
                 routeCongestion = routeState.route?.congestion.orEmpty(),
                 allRoutes = routeState.routes.map { it.geometry },
-                routeDurations = routeState.routes.map { routeDurationShort(it.totalSeconds) },
+                // Planning: full time on every route. Riding (Google Maps style): only the
+                // alternatives get a capsule, showing the difference from the current route.
+                routeDurations = if (!isActiveNavigation) routeState.routes.map { routeDurationShort(it.totalSeconds) }
+                else routeState.routes.mapIndexed { i, r ->
+                    val cur = routeState.routes.getOrNull(routeState.selectedRouteIndex)
+                    if (i == routeState.selectedRouteIndex || cur == null) "" else {
+                        val d = ((r.totalSeconds - cur.totalSeconds) / 60.0).let { kotlin.math.round(it).toInt() }
+                        when { d > 0 -> "+$d min"; d < 0 -> "${-d} min faster"; else -> "Same time" }
+                    }
+                },
                 selectedRouteIndex = routeState.selectedRouteIndex,
-                onSelectRoute = { routeViewModel.selectRoute(it) },
+                onSelectRoute = { i ->
+                    routeViewModel.selectRoute(i)
+                    if (isActiveNavigation) routeState.routes.getOrNull(i)?.let { dashViewModel.switchRoute(it, routeState.routes) }
+                },
                 hasLocationPermission = hasLocation,
-                fitRoute = !routeState.isRecordingRoute,
+                fitRoute = !routeState.isRecordingRoute && !(isActiveNavigation && !navOverview),
+                navMode = isActiveNavigation && !navOverview,
+                // Heading-up 3D ride view (compass when stopped, GPS when moving), rider low on
+                // screen with the road ahead; north-up toggle gives a flat 2D view.
+                riderBearing = if (isActiveNavigation && !navOverview) dotBearing else 0f,
+                cameraAheadOffset = isActiveNavigation && !navOverview,
+                zoom = if (isActiveNavigation && !navOverview) 16.5 else null,
+                navTiltDeg = if (isActiveNavigation && !navOverview) 50.0 else 0.0,
+                cameraBottomPadDp = if (isActiveNavigation && !navOverview) 170f else 0f,
+                maneuverPoint = if (isActiveNavigation && dashUi.maneuverLat != null && dashUi.maneuverLng != null)
+                    dashUi.maneuverLat!! to dashUi.maneuverLng!! else null,
+                maneuverType = if (isActiveNavigation) dashUi.maneuverType else null,
+                maneuverText = dashUi.maneuver,
                 recenterKey = recenterKey,
                 satellite = satellite,
                 showAttribution = false,
@@ -253,15 +321,7 @@ fun RouteScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            OpenDashIconBtn(
-                                OpenDashIcons.ChevronLeft,
-                                onClick = { isSearchingDestination = false },
-                                size = 46.dp,
-                                modifier = Modifier.background(
-                                    MaterialTheme.colorScheme.surface,
-                                    CircleShape
-                                ),
-                            )
+                            MapBackButton(onClick = { isSearchingDestination = false })
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surface,
@@ -306,129 +366,90 @@ fun RouteScreen(
                         }
                     }
                 } else {
-                    val infiniteTransition = rememberInfiniteTransition(label = "route-pulse")
-                    val pulseAlpha by infiniteTransition.animateFloat(
-                        1f, 0.4f,
-                        animationSpec = infiniteRepeatable(tween(1000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                        label = "pulse",
-                    )
-
-                    // Floating Active Navigation Card
-                    OpenDashCard(
-                        glow = true,
-                        padding = 14.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .fillMaxWidth()
-                            .clickable { onNavigateToDash() }
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            // Header row: pulsing dot + title + close btn
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Ok.copy(alpha = pulseAlpha))
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "ACTIVE NAVIGATION",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = GeistFamily,
-                                    letterSpacing = 1.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OpenDashIconBtn(
-                                    OpenDashIcons.X,
-                                    onClick = {
-                                        routeViewModel.clear()
-                                        dashViewModel.exitNavigation()
-                                    },
-                                    size = 32.dp,
-                                    modifier = Modifier.background(
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                        CircleShape
-                                    )
-                                )
+                    // Active navigation (RTX-style structure, OpenDash look): turn card + "Then"
+                    // tab on top; speed box, control column and trip strip at the bottom.
+                    val liveDist = dashUi.remainingKm?.let { if (it >= 10) "%.0f km".format(it) else "%.1f km".format(it) } ?: routeState.distanceText
+                    val liveDur = dashUi.etaMinutes?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" } ?: routeState.durationText
+                    val liveEta = dashUi.etaMinutes?.let {
+                        val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, it) }
+                        "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+                    } ?: routeState.etaText
+                    Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth()) {
+                        val turnM = dashUi.nextTurnM
+                        val hasTurn = turnM != null && dashUi.maneuverType != null
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp))
+                                .background(InkCard).clickable { onNavigateToDash() }.padding(12.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(60.dp).clip(RoundedCornerShape(18.dp)).background(Lime)) {
+                                Icon(maneuverIcon(dashUi.maneuverType), null, tint = Ink, modifier = Modifier.size(32.dp))
                             }
-                            Spacer(Modifier.height(8.dp))
-                            // Destination name
-                            Text(
-                                dashUi.destinationName.orEmpty().ifBlank { routeState.destination?.name.orEmpty() },
-                                color = TextHi,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = GeistFamily,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            // Stats row
-                            val liveDistText = dashUi.remainingKm?.let {
-                                if (it >= 10) "%.0f km".format(it) else "%.1f km".format(it)
-                            } ?: routeState.distanceText
-                            val liveDurText = dashUi.etaMinutes?.let {
-                                if (it >= 60) "${it / 60}h ${it % 60}m" else "$it min"
-                            } ?: routeState.durationText
-                            val liveEtaText = dashUi.etaMinutes?.let {
-                                val cal = java.util.Calendar.getInstance()
-                                cal.add(java.util.Calendar.MINUTE, it)
-                                "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
-                            } ?: routeState.etaText
-
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hasTurn) (if (turnM!! >= 1000) "%.1f km".format(turnM / 1000) else "${(kotlin.math.round(turnM / 10) * 10).toInt()} m")
+                                    else "Head out",
+                                    color = OnInk, fontSize = 30.sp, fontWeight = FontWeight.Bold, fontFamily = AppFont, lineHeight = 32.sp,
+                                )
+                                Text(dashUi.maneuver.orEmpty().ifBlank { "To " + (dashUi.destinationName ?: routeState.destination?.name ?: "destination") },
+                                    color = OnInkMuted, fontSize = 15.sp, fontFamily = AppFont, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        }
+                        dashUi.thenManeuverType?.let { th ->
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                verticalAlignment = Alignment.CenterVertically,
+                                // Flush with the card's left edge, same fill, tucked up behind the
+                                // card's rounded corner so the two read as one shape.
+                                modifier = Modifier.zIndex(-1f).offset(y = (-26).dp)
+                                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+                                    .background(InkCard).padding(start = 18.dp, end = 16.dp, top = 26.dp + 9.dp, bottom = 10.dp),
                             ) {
-                                liveDistText?.let { dist ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0x1A8F7C2E))
-                                            .border(1.dp, Color(0x338F7C2E), RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(OpenDashIcons.Road, null, tint = Gold, modifier = Modifier.size(12.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(dist, color = TextHi, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = GeistMonoFamily)
-                                        }
-                                    }
-                                }
-                                liveDurText?.let { dur ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0x1A10B981))
-                                            .border(1.dp, Color(0x3310B981), RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(OpenDashIcons.Clock, null, tint = Ok, modifier = Modifier.size(12.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(dur, color = Ok, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = GeistMonoFamily)
-                                        }
-                                    }
-                                }
-                                liveEtaText?.let { eta ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0x1A94A3B8))
-                                            .border(1.dp, Color(0x3394A3B8), RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(OpenDashIcons.Flag, null, tint = TextMid, modifier = Modifier.size(12.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(eta, color = TextHi, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = GeistMonoFamily)
-                                        }
-                                    }
+                                Text("Then", color = OnInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(maneuverIcon(th), null, tint = Lime, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    // Bottom: speed box + control column above the trip strip.
+                    Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp).fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.shadow(8.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(InkCard)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Text("${dashUi.speedKmh ?: 0}", color = OnInk, fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = AppFont,
+                                    lineHeight = 34.sp, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = TNUM))
+                                Text("km/h", color = OnInkMuted, fontSize = 12.sp, fontFamily = AppFont)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.shadow(8.dp, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp)).background(InkCard).padding(6.dp),
+                            ) {
+                                NavCtl(OpenDashIcons.Route, "Route overview", on = navOverview) { navOverview = !navOverview; recenterKey++ }
+                                NavCtl(OpenDashIcons.Layers, "Map layers", on = satellite) { satellite = !satellite }
+                                NavCtl(OpenDashIcons.Recenter, "Follow me", on = !navOverview) { navOverview = false; recenterKey++ }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp))
+                                .background(InkCard).clickable { onNavigateToDash() }.padding(10.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(48.dp).clip(CircleShape).background(InkCardHi)
+                                    .clickable { routeViewModel.clear(); dashViewModel.exitNavigation() }) {
+                                Icon(OpenDashIcons.X, "End navigation", tint = OnInk, modifier = Modifier.size(20.dp))
+                            }
+                            listOf("Arrive" to (liveEta ?: "--"), "Distance" to (liveDist ?: "--"), "Time" to (liveDur ?: "--")).forEach { (l, v) ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                    Text(l, color = OnInkMuted, fontSize = 11.5.sp, fontFamily = AppFont)
+                                    Text(v, color = OnInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont, maxLines = 1)
                                 }
                             }
                         }
@@ -438,35 +459,47 @@ fun RouteScreen(
 
 
             // ── Right-edge floating controls: layers over recenter, above the sheet ──
-            if (routeState.searchResults.isEmpty()) {
+            if (routeState.searchResults.isEmpty() && !isActiveNavigation) {
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = if (inRoutePreview) sheetHeight + 16.dp else 20.dp),
+                        .padding(end = 16.dp, bottom = when { inRoutePreview -> sheetHeight + 16.dp; idleExplore -> idleHeight + 26.dp; else -> 20.dp }),
                 ) {
+                    if (isActiveNavigation) {
+                        Surface(
+                            onClick = { navOverview = !navOverview; recenterKey++ },
+                            shape = CircleShape,
+                            color = if (navOverview) Ink else MaterialTheme.colorScheme.surface,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(OpenDashIcons.Route, contentDescription = if (navOverview) "Back to following" else "Route overview",
+                                    tint = if (navOverview) OnInk else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
                     Surface(
                         onClick = { satellite = !satellite },
                         shape = CircleShape,
-                        color = if (satellite) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface,
+                        color = if (satellite) Ink else MaterialTheme.colorScheme.surface,
                         shadowElevation = 4.dp,
                         modifier = Modifier.size(48.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 OpenDashIcons.Layers, contentDescription = "Map layers",
-                                tint = if (satellite) MaterialTheme.colorScheme.onPrimaryContainer
-                                       else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (satellite) OnInk else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
                     }
                     if (riderLoc != null) {
                         Surface(
-                            onClick = { recenterKey++ },
+                            onClick = { navOverview = false; recenterKey++ },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surface,
                             shadowElevation = 4.dp,
@@ -475,7 +508,7 @@ fun RouteScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     OpenDashIcons.Recenter, contentDescription = "My location",
-                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
@@ -484,16 +517,14 @@ fun RouteScreen(
                         Surface(
                             onClick = { showGroupRide = true },
                             shape = CircleShape,
-                            color = if (groupRideState.active) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surface,
+                            color = if (groupRideState.active) Ink else MaterialTheme.colorScheme.surface,
                             shadowElevation = 4.dp,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     OpenDashIcons.GroupRide, contentDescription = "Group ride",
-                                    tint = if (groupRideState.active) MaterialTheme.colorScheme.onPrimaryContainer
-                                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (groupRideState.active) OnInk else MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(24.dp),
                                 )
                             }
@@ -501,6 +532,51 @@ fun RouteScreen(
                     }
                 }
             }
+
+            if (idleExplore && !hasRoutingKey && !keyCardDismissed) {
+                NeedKeyCard(
+                    onAddKey = { showKeySheet = true },
+                    onShareFromMaps = {
+                        runCatching {
+                            val i = ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+                                ?: android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://maps.google.com"))
+                            ctx.startActivity(i)
+                        }
+                    },
+                    onDismiss = { keyCardDismissed = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .onGloballyPositioned { idleHeight = with(density) { it.size.height.toDp() } },
+                )
+            } else if (idleExplore) {
+                val displayedSaved = remember(savedList) {
+                    savedList.filter { loc -> !java.io.File(ctx.filesDir, "route_${loc.sid}.json").exists() }
+                }
+                IdleExploreCard(
+                    saved = displayedSaved,
+                    query = routeState.searchQuery,
+                    onQuery = { routeViewModel.onSearchQueryChange(it) },
+                    results = routeState.searchResults,
+                    searching = routeState.searching,
+                    resolving = routeState.isResolving,
+                    hasKey = hasRoutingKey,
+                    onPick = { focusManager.clearFocus(); routeViewModel.chooseSearchResult(it, stopIndex = -1) },
+                    onAddKey = { focusManager.clearFocus(); showKeySheet = true },
+                    onBack = onBack,
+                    onSaved = { routeViewModel.selectSaved(it) },
+                    onEditSaved = { editing = it },
+                    // Typing: jump to the top (results get the room above the keyboard).
+                    modifier = (if (routeState.searchQuery.isNotEmpty())
+                        Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                    else Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding())
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .onGloballyPositioned { idleHeight = with(density) { it.size.height.toDp() } },
+                )
+            }
+
+            if (showKeySheet) ApiKeySheet("mapbox") { showKeySheet = false }
 
             if (showGroupRide) {
                 GroupRideSheet(
@@ -510,7 +586,7 @@ fun RouteScreen(
                 )
             }
 
-            if (!isActiveNavigation && (!inRoutePreview || searchingForStopIndex >= 0 || isSearchingDestination) && !routeState.isRecordingRoute && !routeState.isPreparingRouteRecording) {
+            if (!isActiveNavigation && (searchingForStopIndex >= 0 || isSearchingDestination) && !routeState.isRecordingRoute && !routeState.isPreparingRouteRecording) {
                 // ── Explore top bar: back button + search pill ──
                 Column(
                     Modifier
@@ -524,9 +600,7 @@ fun RouteScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        OpenDashIconBtn(
-                            OpenDashIcons.ChevronLeft,
-                            onClick = {
+                        MapBackButton(onClick = {
                                 if (isSearchingDestination) {
                                     isSearchingDestination = false
                                 } else if (searchingForStopIndex >= 0) {
@@ -542,13 +616,7 @@ fun RouteScreen(
                                     onBack()
                                 }
                                 // If isActiveNavigation: do nothing, nav stays active
-                            },
-                            size = 46.dp,
-                            modifier = Modifier.background(
-                                MaterialTheme.colorScheme.surface,
-                                CircleShape
-                            ),
-                        )
+                            })
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surface,
@@ -566,7 +634,7 @@ fun RouteScreen(
                                     onValueChange = { routeViewModel.onSearchQueryChange(it) },
                                     placeholder = {
                                         Text(
-                                            if (routeState.isResolving) "Resolving Maps link…" else "Search here",
+                                            if (routeState.isResolving) "Opening the Maps link…" else "Search a place",
                                             color = TextLo, fontSize = 15.sp, fontFamily = GeistFamily,
                                         )
                                     },
@@ -594,7 +662,8 @@ fun RouteScreen(
                             !java.io.File(ctx.filesDir, "route_${loc.sid}.json").exists()
                         }
                     }
-                    if (displayedSaved.isNotEmpty() && routeState.searchQuery.isEmpty() && routeState.searchResults.isEmpty()) {
+                    if ((isSearchingDestination || searchingForStopIndex >= 0) && displayedSaved.isNotEmpty() &&
+                        routeState.searchQuery.isEmpty() && routeState.searchResults.isEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -637,6 +706,24 @@ fun RouteScreen(
                             searchingForStopIndex = -1
                         }
                     }
+                    if (routeState.searchQuery.isNotBlank() && !routeState.searching && routeState.searchResults.isEmpty()) {
+                        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp,
+                            modifier = Modifier.padding(top = 8.dp).fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("No places found", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                                Text(
+                                    if (hasRoutingKey) "Try a different name or zoom out." else "Nearby search needs a Mapbox key.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                if (!hasRoutingKey) {
+                                    Spacer(Modifier.height(12.dp))
+                                    LimePill("Add Mapbox key", OpenDashIcons.Plus, onClick = { focusManager.clearFocus(); showKeySheet = true })
+                                }
+                            }
+                        }
+                    }
                 }
             } else if (!isActiveNavigation && inRoutePreview) {
                 // ── Route preview top bar: back + from/to + travel mode ──
@@ -647,31 +734,29 @@ fun RouteScreen(
                         .statusBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
+                    // One card: back button inside on the left, from/to rows linked by a dotted rail.
                     Row(
-                        verticalAlignment = Alignment.Top,
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
+                            .shadow(6.dp, RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                     ) {
-                        OpenDashIconBtn(
-                            OpenDashIcons.ChevronLeft,
-                            onClick = onBackAction,
-                            size = 46.dp,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .background(Bg1.copy(alpha = 0.95f), CircleShape),
-                        )
+                        RoundIcon(OpenDashIcons.ChevronLeft, "Back") { onBackAction() }
                         Spacer(Modifier.width(10.dp))
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Bg1.copy(alpha = 0.96f))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
+                        Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth().clickable { onBackAction() }
                             ) {
-                                Icon(OpenDashIcons.Cross, contentDescription = null, tint = Color(0xFF4285F4), modifier = Modifier.size(17.dp))
+                                Box(Modifier.size(17.dp), contentAlignment = Alignment.Center) {
+                                    // Mini of the map's rider dot: white ring, ink disc, lime centre.
+                                    Box(Modifier.size(17.dp).clip(CircleShape).background(Color.White).padding(1.5.dp)
+                                        .clip(CircleShape).background(Ink), contentAlignment = Alignment.Center) {
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(Lime))
+                                    }
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Text("Your location", color = TextHi, fontSize = 13.5.sp, fontFamily = GeistFamily)
                             }
@@ -682,7 +767,15 @@ fun RouteScreen(
                                     if (isStop) "Choose stop…" else "Choose destination…"
                                 } else wp.name
                                 val isDraggingThis = activeDragIdx == idx
-                                OpenDashDivider(Modifier.padding(vertical = 8.dp, horizontal = 2.dp))
+                                // Dotted rail under the icon column, divider under the text.
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(18.dp)) {
+                                    Column(Modifier.width(17.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        repeat(3) { Box(Modifier.size(2.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    OpenDashDivider(Modifier.weight(1f))
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -692,12 +785,23 @@ fun RouteScreen(
                                         }
                                         .background(if (isDraggingThis) Bg1.copy(alpha = 0.8f) else Color.Transparent)
                                 ) {
-                                    Icon(
-                                        if (isStop) OpenDashIcons.Circle else OpenDashIcons.LocationPin,
-                                        contentDescription = null,
-                                        tint = if (isStop) TextLo else Color(0xFFEA4335),
-                                        modifier = Modifier.size(if (isStop) 14.dp else 17.dp).padding(horizontal = if (isStop) 1.5.dp else 0.dp)
-                                    )
+                                    if (isStop) {
+                                        Icon(OpenDashIcons.Circle, contentDescription = null, tint = TextLo,
+                                            modifier = Modifier.size(14.dp).padding(horizontal = 1.5.dp))
+                                    } else {
+                                        // Mini of the map's destination pin: ink teardrop, lime centre
+                                        // (dark mode: lime teardrop, ink centre, so it shows on the dark card).
+                                        val dark = LocalIsDark.current
+                                        androidx.compose.foundation.Canvas(Modifier.size(width = 17.dp, height = 20.dp)) {
+                                            val r = size.width * 0.42f; val cx = size.width / 2f; val cy = r + 1f
+                                            val drop = androidx.compose.ui.graphics.Path().apply {
+                                                addOval(androidx.compose.ui.geometry.Rect(cx - r, cy - r, cx + r, cy + r))
+                                                moveTo(cx - r * 0.7f, cy + r * 0.7f); lineTo(cx, size.height - 1f); lineTo(cx + r * 0.7f, cy + r * 0.7f); close()
+                                            }
+                                            drawPath(drop, if (dark) Lime else Ink)
+                                            drawCircle(if (dark) Ink else Lime, radius = r * 0.38f, center = androidx.compose.ui.geometry.Offset(cx, cy))
+                                        }
+                                    }
                                     Spacer(Modifier.width(10.dp))
                                     Text(
                                         displayTitle,
@@ -778,9 +882,10 @@ fun RouteScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .onGloballyPositioned { sheetHeight = with(density) { it.size.height.toDp() } }
-                        .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                        .background(Bg1)
-                        .heightIn(max = 430.dp)
+                        .shadow(12.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .heightIn(max = 460.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 18.dp)
                         .padding(top = 8.dp, bottom = 18.dp + navBarDp),
@@ -797,8 +902,9 @@ fun RouteScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (routeState.isResolving) "Resolving…" else destName,
-                            color = TextHi, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                            fontFamily = GeistFamily, letterSpacing = (-0.36).sp, maxLines = 1,
+                            color = TextHi, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = AppFont, letterSpacing = (-0.4).sp, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         if (!routeState.isCustomTrail) {
@@ -816,49 +922,52 @@ fun RouteScreen(
                         }
                         if (canStart && !routeState.isCustomTrail) {
                             Spacer(Modifier.width(6.dp))
-                            OpenDashIconBtn(
-                                OpenDashIcons.Save,
-                                onClick = { showSave = true },
-                                size = 40.dp,
-                                modifier = Modifier.background(Surf1, CircleShape),
-                            )
+                            RoundIcon(OpenDashIcons.Save, "Save place") { showSave = true }
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Headline: green duration, then distance · ETA
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            when {
-                                routeState.routing -> "Finding route…"
-                                else               -> routeState.durationText ?: "—"
-                            },
-                            color = if (routeState.routing) TextMid else Ok,
-                            fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                            fontFamily = GeistFamily, letterSpacing = (-0.5).sp,
+                    // Headline: duration big in ink; or why there is no road route yet.
+                    when {
+                        routeState.routing || routeState.isResolving -> Text(
+                            if (routeState.isResolving) "Opening the Maps link…" else "Finding a route…",
+                            color = TextMid, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont,
                         )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            listOfNotNull(
-                                routeState.distanceText,
-                                routeState.etaText?.let { "arrive $it" },
-                            ).joinToString(" · "),
-                            color = TextMid, fontSize = 14.sp, fontFamily = GeistFamily,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                    }
-                    if (routeState.routes.size > 1) {
-                        Text(
-                            "Tap a route on the map to compare",
-                            color = TextLo, fontSize = 12.sp, fontFamily = GeistFamily,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
+                        routeState.routeError != null && !routeState.isCustomTrail -> Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(UrgSoon.copy(alpha = 0.12f)).padding(14.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(OpenDashIcons.Warning, null, tint = UrgSoon, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (routeState.routeError == "no_key") "No road route yet" else "Couldn't get a route",
+                                    color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                            }
+                            Text(
+                                (if (routeState.routeError == "no_key") "Directions need a Mapbox key. " else "Check your connection and try again. ") +
+                                    (routeState.distanceText?.let { "It's $it from here." } ?: ""),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, fontFamily = AppFont,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            if (routeState.routeError == "no_key") {
+                                LimePill("Add Mapbox key", OpenDashIcons.Plus, onClick = { showKeySheet = true })
+                            } else {
+                                PillButton("Try again", Modifier.width(140.dp), dark = true) { routeViewModel.retryRoute() }
+                            }
+                        }
+                        else -> Row(verticalAlignment = Alignment.Bottom) {
+                            Text(routeState.durationText ?: "", color = MaterialTheme.colorScheme.onSurface,
+                                style = StatStyle.copy(fontSize = 32.sp, lineHeight = 36.sp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                listOfNotNull(routeState.distanceText, routeState.etaText?.let { "arrive $it" }).joinToString(" · "),
+                                color = TextMid, fontSize = 14.sp, fontFamily = AppFont, modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(16.dp))
-
-                    // Start (fills width) + compact Voice icon.
                     val isAwayFromTrailStart = remember(routeState.isCustomTrail, routeState.trailStart, riderLoc) {
                         if (routeState.isCustomTrail && routeState.trailStart != null && riderLoc != null) {
                             val riderGeo = com.example.opendash.dash.nav.GeoPoint(riderLoc!!.latitude, riderLoc!!.longitude)
@@ -867,36 +976,29 @@ fun RouteScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OpenDashBtn(
-                            label = when {
-                                sent                   -> "Starting…"
-                                routeState.isResolving -> "Resolving…"
-                                routeState.routing     -> "Finding route…"
-                                isAwayFromTrailStart   -> "Head to trail starting point"
-                                else                   -> "Start"
-                            },
-                            onClick = { routeViewModel.startNavigation(); sent = true },
-                            icon = if (sent) OpenDashIcons.Check else OpenDashIcons.Navi,
-                            variant = if (sent) BtnVariant.Secondary else BtnVariant.Primary,
-                            size = BtnSize.Md,
-                            enabled = !sent && canStart,
-                            modifier = Modifier.weight(1f),
-                        )
+                        val startLabel = when {
+                            sent                   -> "Starting…"
+                            routeState.isResolving -> "Opening link…"
+                            routeState.routing     -> "Finding route…"
+                            isAwayFromTrailStart   -> "Ride to the trail start"
+                            else                   -> "Start on dash"
+                        }
+                        if (!sent && canStart && !routeState.routing) {
+                            SwipeToStart(if (isAwayFromTrailStart) startLabel else "Slide to dash", OpenDashIcons.CaretDoubleRight, Modifier.weight(1f)) {
+                                routeViewModel.startNavigation(); sent = true
+                            }
+                        } else {
+                            PillButton(startLabel, Modifier.weight(1f), dark = true, enabled = false) {}
+                        }
                         if (canStart && !routeState.isCustomTrail) {
                             Spacer(Modifier.width(8.dp))
-                            OpenDashBtn(
-                                label = "Add stops",
-                                onClick = {
-                                    routeViewModel.addBlankStop()
-                                    searchingForStopIndex = routeState.stops.size
-                                    routeViewModel.onSearchQueryChange("")
-                                },
-                                icon = OpenDashIcons.Plus,
-                                variant = BtnVariant.Secondary,
-                                size = BtnSize.Md,
-                            )
+                            RoundIcon(OpenDashIcons.Plus, "Add a stop") {
+                                routeViewModel.addBlankStop()
+                                searchingForStopIndex = routeState.stops.size
+                                routeViewModel.onSearchQueryChange("")
+                            }
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         val nextVoice = when (voiceMode) {
                             VoiceMode.OFF   -> VoiceMode.CHIME
                             VoiceMode.CHIME -> VoiceMode.FULL
@@ -904,17 +1006,15 @@ fun RouteScreen(
                         }
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(if (voiceMode == VoiceMode.OFF) Surf1 else GoldTint)
+                            modifier = Modifier.size(40.dp).clip(CircleShape)
+                                .background(if (voiceMode == VoiceMode.OFF) MaterialTheme.colorScheme.surfaceContainer else Ink)
                                 .clickable { voiceManager.setMode(nextVoice) },
                         ) {
                             Icon(
                                 if (voiceMode == VoiceMode.OFF) OpenDashIcons.SpeakerOff else OpenDashIcons.Speaker,
                                 contentDescription = "Voice: ${voiceMode.name.lowercase()}",
-                                tint = if (voiceMode == VoiceMode.OFF) TextMid else Gold,
-                                modifier = Modifier.size(22.dp),
+                                tint = if (voiceMode == VoiceMode.OFF) MaterialTheme.colorScheme.onSurface else OnInk,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -922,83 +1022,61 @@ fun RouteScreen(
             }
 
             if (routeState.isRecordingRoute) {
-                // Recording banner at the top
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.95f),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 14.dp)
-                        .fillMaxWidth(),
+                // Top: ink card, pulsing red dot, distance + elapsed time.
+                val distanceMeters = remember(routeState.recordedPoints) {
+                    var total = 0.0
+                    for (i in 1 until routeState.recordedPoints.size) {
+                        val p1 = routeState.recordedPoints[i - 1]; val p2 = routeState.recordedPoints[i]
+                        val res = FloatArray(1)
+                        android.location.Location.distanceBetween(p1.lat, p1.lng, p2.lat, p2.lng, res)
+                        total += res[0]
+                    }
+                    total
+                }
+                val startMs = remember { System.currentTimeMillis() }
+                var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(Unit) { while (true) { nowMs = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+                val secs = ((nowMs - startMs) / 1000).toInt()
+                val elapsed = if (secs >= 3600) "%d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60) else "%d:%02d".format(secs / 60, secs % 60)
+                val pulse by rememberInfiniteTransition(label = "rec").animateFloat(
+                    1f, 0.25f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "recDot")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth()
+                        .shadow(10.dp, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp))
+                        .background(InkCard).padding(horizontal = 18.dp, vertical = 14.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFE5341F))
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                "Recording Trail...",
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = GeistFamily
-                            )
-                        }
-                        
-                        val distanceMeters = remember(routeState.recordedPoints) {
-                            if (routeState.recordedPoints.size < 2) 0.0
-                            else {
-                                var total = 0.0
-                                for (i in 1 until routeState.recordedPoints.size) {
-                                    val p1 = routeState.recordedPoints[i - 1]
-                                    val p2 = routeState.recordedPoints[i]
-                                    val res = FloatArray(1)
-                                    android.location.Location.distanceBetween(p1.lat, p1.lng, p2.lat, p2.lng, res)
-                                    total += res[0]
-                                }
-                                total
-                            }
-                        }
-                        Text(
-                            "%.2f km".format(distanceMeters / 1000.0),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = GeistFamily
-                        )
+                    Box(Modifier.size(12.dp).graphicsLayer { alpha = pulse }.clip(CircleShape).background(Color(0xFFE5341F)))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Recording trail", color = OnInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        fontFamily = AppFont, modifier = Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("%.2f km".format(distanceMeters / 1000.0), color = OnInk, fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold, fontFamily = AppFont)
+                        Text(elapsed, color = OnInkMuted, fontSize = 12.5.sp, fontFamily = AppFont)
                     }
                 }
-                
-                OpenDashBtn(
-                    label = "Stop & Save",
-                    onClick = {
-                        routeViewModel.stopRecordingRoute()
-                        if (routeState.recordedPoints.size >= 2) {
-                            routeViewModel.saveRecordedRoute(routeState.recordingTrailName)
-                        } else {
-                            routeViewModel.clear()
+
+                // Bottom: ink "Stop & save" pill with a red stop square.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                        .padding(bottom = 24.dp).clip(CircleShape).inkEdge().background(Ink)
+                        .clickable {
+                            routeViewModel.stopRecordingRoute()
+                            if (routeState.recordedPoints.size >= 2) routeViewModel.saveRecordedRoute(routeState.recordingTrailName)
+                            else routeViewModel.clear()
+                            onNavigateToTrails()
                         }
-                        onNavigateToTrails()
-                    },
-                    icon = OpenDashIcons.X,
-                    variant = BtnVariant.Primary,
-                    size = BtnSize.Md,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 24.dp)
-                        .width(180.dp)
-                )
+                        .padding(start = 8.dp, end = 22.dp, top = 8.dp, bottom = 8.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFE5341F))) {
+                        Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(Color.White))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Text("Stop & save", color = OnInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                }
             }
 
             if (routeState.isPreparingRouteRecording) {
@@ -1009,15 +1087,7 @@ fun RouteScreen(
                         .statusBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    OpenDashIconBtn(
-                        OpenDashIcons.ChevronLeft,
-                        onClick = { routeViewModel.clear() },
-                        size = 46.dp,
-                        modifier = Modifier.background(
-                            MaterialTheme.colorScheme.surface,
-                            CircleShape
-                        ),
-                    )
+                    MapBackButton(onClick = { routeViewModel.cancelRecordingPrep(); onNavigateToTrails() })
                 }
 
                 // Pre-recording configuration bottom card
@@ -1079,30 +1149,13 @@ fun RouteScreen(
     }
 
     if (showStartAlert) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showStartAlert = false },
-            containerColor = Bg1,
-            title = {
-                Text(
-                    "Trail Start Reached",
-                    color = TextHi,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = GeistFamily
-                )
-            },
-            text = {
-                Text(
-                    "You have reached the starting point of your custom trail. Have a safe ride!",
-                    color = TextLo,
-                    fontFamily = GeistFamily,
-                    fontSize = 14.sp
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { showStartAlert = false }) {
-                    Text("OK", color = Gold, fontFamily = GeistFamily, fontWeight = FontWeight.Bold)
-                }
-            }
+        ConfirmSheet(
+            title = "Trail start reached",
+            body = "You're at the start of your trail. Have a safe ride.",
+            confirm = "Let's go",
+            cancel = null,
+            onConfirm = { showStartAlert = false },
+            onDismiss = { showStartAlert = false },
         )
     }
 
@@ -1123,6 +1176,93 @@ fun RouteScreen(
 
 /** Google-style place list row: round tonal icon, name, address. */
 @OptIn(ExperimentalFoundationApi::class)
+/** Shown on idle Navigate until a Mapbox or Google key exists. */
+@Composable
+private fun NeedKeyCard(onAddKey: () -> Unit, onShareFromMaps: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp, modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("Add a map key to search and route", color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold, fontFamily = AppFont, lineHeight = 22.sp)
+                    Text("Mapbox is free and takes about 2 minutes. Without it, routes fall back to a straight line.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, fontFamily = AppFont,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                RoundIcon(OpenDashIcons.X, "Not now", onClick = onDismiss)
+            }
+            Spacer(Modifier.height(14.dp))
+            LimePill("Add Mapbox key", OpenDashIcons.Plus, Modifier.fillMaxWidth(), fill = true, onClick = onAddKey)
+            Spacer(Modifier.height(8.dp))
+            PillButton("Share from Google Maps", Modifier.fillMaxWidth(), dark = false, onClick = onShareFromMaps)
+        }
+    }
+}
+
+/** Idle Navigate: one card at the bottom (thumb reach): back + "Where to?" field, then
+ *  saved places, or search results while typing. Rises above the keyboard. */
+@Composable
+private fun IdleExploreCard(
+    saved: List<com.example.opendash.data.SavedLocation>,
+    query: String,
+    onQuery: (String) -> Unit,
+    results: List<com.example.opendash.data.Place>,
+    searching: Boolean,
+    resolving: Boolean,
+    hasKey: Boolean,
+    onPick: (com.example.opendash.data.Place) -> Unit,
+    onAddKey: () -> Unit,
+    onBack: () -> Unit,
+    onSaved: (com.example.opendash.data.SavedLocation) -> Unit,
+    onEditSaved: (com.example.opendash.data.SavedLocation) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp, modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
+                RoundIcon(OpenDashIcons.ChevronLeft, "Back", onClick = onBack)
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = query, onValueChange = onQuery, singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 16.sp, fontFamily = AppFont, color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.onSurface),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp)) {
+                            Icon(OpenDashIcons.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) Text(if (resolving) "Opening the Maps link…" else "Where to?", fontSize = 16.sp,
+                                    fontFamily = AppFont, color = MaterialTheme.colorScheme.outline)
+                                inner()
+                            }
+                            if (query.isNotEmpty()) Icon(OpenDashIcons.X, "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp).clickable { onQuery("") })
+                        }
+                    },
+                )
+            }
+            when {
+                query.isNotBlank() && results.isNotEmpty() -> Column(Modifier.padding(top = 6.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    results.forEach { pl -> PlaceRow(icon = OpenDashIcons.LocationPin, title = pl.name, sub = pl.address, onClick = { onPick(pl) }) }
+                }
+                query.isNotBlank() && !searching -> Column(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp)) {
+                    Text(if (hasKey) "No places found. Try another name." else "Search needs a Mapbox key.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont)
+                    if (!hasKey) { Spacer(Modifier.height(10.dp)); LimePill("Add Mapbox key", OpenDashIcons.Plus, onClick = onAddKey) }
+                }
+                query.isNotBlank() -> Text("Searching…", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
+                    fontFamily = AppFont, modifier = Modifier.padding(start = 16.dp, top = 12.dp))
+                else -> Text("Or share a place from Google Maps.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp, fontFamily = AppFont, modifier = Modifier.padding(start = 16.dp, top = 12.dp))
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaceRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1222,13 +1362,13 @@ private fun TravelModeIcon(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Surf1)
+            .background(if (selected) Ink else MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick),
     ) {
         Icon(
             icon,
             contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else TextMid,
+            tint = if (selected) OnInk else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -1237,26 +1377,26 @@ private fun TravelModeIcon(
 /** Short duration label for map bubbles, e.g. "11 min" / "1 h 5 m". */
 private fun routeDurationShort(totalSeconds: Double): String {
     val mins = (totalSeconds / 60).toInt()
-    return if (mins >= 60) "${mins / 60} h ${mins % 60} m" else "$mins min"
+    return if (mins >= 60) "${mins / 60} hr ${mins % 60} min" else "$mins min"
 }
 
 @Composable
 private fun SaveLocationDialog(defaultName: String, onSave: (String, String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(defaultName) }
     var note by remember { mutableStateOf("") }
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { androidx.compose.material3.TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim(), note.trim()) }) { Text("Save", color = if (name.isNotBlank()) Gold else TextLo) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel", color = TextMid) } },
-        title = { Text("Save destination", color = TextHi) },
-        text = {
-            Column {
-                androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                androidx.compose.material3.OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            }
-        },
-        containerColor = Surf1,
-    )
+    OSheet(onDismiss) {
+        OSheetHead("Save destination", "Shows up in Where to? and on Home", onDismiss)
+        Spacer(Modifier.height(16.dp))
+        FieldLabel("Name")
+        InputBox(name, { name = it.take(40) }, "e.g. Home, Office")
+        Spacer(Modifier.height(14.dp))
+        FieldLabel("Note")
+        InputBox(note, { note = it.take(80) }, "Optional")
+        Spacer(Modifier.height(20.dp))
+        LimePill("Save place", OpenDashIcons.Save, Modifier.fillMaxWidth(), fill = true) {
+            if (name.isNotBlank()) onSave(name.trim(), note.trim())
+        }
+    }
 }
 
 @Composable
@@ -1269,21 +1409,22 @@ internal fun EditLocationDialog(
 ) {
     var name by remember { mutableStateOf(loc.name) }
     var note by remember { mutableStateOf(loc.note) }
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { androidx.compose.material3.TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim(), note.trim()) }) { Text("Save", color = if (name.isNotBlank()) Gold else TextLo) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDelete) { Text("Delete", color = Alert) } },
-        title = { Text(if (showNote) "Edit destination" else "Edit trail name", color = TextHi) },
-        text = {
-            Column {
-                androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (showNote) {
-                    androidx.compose.material3.OutlinedTextField(note, { note = it }, label = { Text("Note") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                }
-            }
-        },
-        containerColor = Surf1,
-    )
+    OSheet(onDismiss) {
+        OSheetHead(if (showNote) "Edit place" else "Edit trail name", null, onDismiss)
+        Spacer(Modifier.height(16.dp))
+        FieldLabel("Name")
+        InputBox(name, { name = it.take(40) }, "Name")
+        if (showNote) {
+            Spacer(Modifier.height(14.dp))
+            FieldLabel("Note")
+            InputBox(note, { note = it.take(80) }, "Optional")
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("Delete", Modifier.weight(1f), dark = false, textColor = Color(0xFFD64545), onClick = onDelete)
+            PillButton("Save", Modifier.weight(1f), dark = true, enabled = name.isNotBlank()) { onSave(name.trim(), note.trim()) }
+        }
+    }
 }
 
 @Composable
@@ -1318,4 +1459,44 @@ private fun SaveTrailDialog(onSave: (String) -> Unit, onDismiss: () -> Unit) {
         },
         containerColor = Surf1,
     )
+}
+
+private tailrec fun findActivity(c: android.content.Context): androidx.activity.ComponentActivity =
+    if (c is androidx.activity.ComponentActivity) c
+    else findActivity((c as android.content.ContextWrapper).baseContext)
+
+private fun maneuverIcon(t: com.example.opendash.dash.nav.ManeuverType?): androidx.compose.ui.graphics.vector.ImageVector = when (t) {
+    com.example.opendash.dash.nav.ManeuverType.TURN_LEFT, com.example.opendash.dash.nav.ManeuverType.SHARP_LEFT -> OpenDashIcons.TurnLeft
+    com.example.opendash.dash.nav.ManeuverType.TURN_RIGHT, com.example.opendash.dash.nav.ManeuverType.SHARP_RIGHT -> OpenDashIcons.TurnRight
+    com.example.opendash.dash.nav.ManeuverType.SLIGHT_LEFT -> OpenDashIcons.SlightLeft
+    com.example.opendash.dash.nav.ManeuverType.SLIGHT_RIGHT -> OpenDashIcons.SlightRight
+    com.example.opendash.dash.nav.ManeuverType.UTURN -> OpenDashIcons.UTurn
+    com.example.opendash.dash.nav.ManeuverType.ARRIVE -> OpenDashIcons.Flag
+    com.example.opendash.dash.nav.ManeuverType.ROUNDABOUT -> OpenDashIcons.Sync
+    null -> OpenDashIcons.Navi
+    else -> OpenDashIcons.ArrowUp
+}
+
+/** Back button over the map: solid white circle, shadow, ink chevron. One look everywhere. */
+@Composable
+private fun MapBackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 6.dp,
+        modifier = modifier.size(48.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(OpenDashIcons.ChevronLeft, "Back", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun NavCtl(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, on: Boolean, onClick: () -> Unit) {
+    Box(contentAlignment = Alignment.Center,
+        modifier = Modifier.size(48.dp).clip(CircleShape).background(if (on) Lime else Color.Transparent).clickable(onClick = onClick)) {
+        Icon(icon, desc, tint = if (on) Ink else OnInk, modifier = Modifier.size(21.dp))
+    }
 }

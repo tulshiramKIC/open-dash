@@ -1,10 +1,16 @@
 package com.example.opendash.ui.screens
 
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.pointerInput
 import android.graphics.PointF
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.runtime.key
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -36,8 +42,7 @@ import com.example.opendash.ui.components.BtnVariant
 import com.example.opendash.ui.components.OpenDashBtn
 import com.example.opendash.ui.components.OpenDashIconBtn
 import com.example.opendash.ui.components.ScreenHeader
-import com.example.opendash.ui.theme.GeistFamily
-import com.example.opendash.ui.theme.GeistMonoFamily
+import com.example.opendash.ui.theme.*
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -62,8 +67,10 @@ fun OfflineMapsScreen(onBack: () -> Unit) {
     remember { MapLibre.getInstance(ctx) }
     val mapView = remember { MapView(ctx) }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var mapTouched by remember { mutableStateOf(false) }
     var destroyed by remember { mutableStateOf(false) }
     var namingBounds by remember { mutableStateOf<LatLngBounds?>(null) }
+    var deleting by remember { mutableStateOf<OfflineMaps.Area?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
@@ -85,6 +92,34 @@ fun OfflineMapsScreen(onBack: () -> Unit) {
         }
     }
 
+    // Downloaded areas drawn as boxes on the map (light fill + ink outline).
+    LaunchedEffect(map, areas) {
+        val m = map ?: return@LaunchedEffect
+        m.getStyle { st ->
+            val fc = org.maplibre.geojson.FeatureCollection.fromFeatures(areas.mapNotNull { a ->
+                val b = a.bounds ?: return@mapNotNull null
+                org.maplibre.geojson.Feature.fromGeometry(org.maplibre.geojson.Polygon.fromLngLats(listOf(listOf(
+                    org.maplibre.geojson.Point.fromLngLat(b.longitudeWest, b.latitudeSouth),
+                    org.maplibre.geojson.Point.fromLngLat(b.longitudeEast, b.latitudeSouth),
+                    org.maplibre.geojson.Point.fromLngLat(b.longitudeEast, b.latitudeNorth),
+                    org.maplibre.geojson.Point.fromLngLat(b.longitudeWest, b.latitudeNorth),
+                    org.maplibre.geojson.Point.fromLngLat(b.longitudeWest, b.latitudeSouth),
+                ))))
+            })
+            val src = st.getSourceAs<org.maplibre.android.style.sources.GeoJsonSource>("od-areas")
+            if (src != null) src.setGeoJson(fc) else {
+                st.addSource(org.maplibre.android.style.sources.GeoJsonSource("od-areas", fc))
+                st.addLayer(org.maplibre.android.style.layers.FillLayer("od-areas-fill", "od-areas").withProperties(
+                    org.maplibre.android.style.layers.PropertyFactory.fillColor(android.graphics.Color.parseColor("#E4F222")),
+                    org.maplibre.android.style.layers.PropertyFactory.fillOpacity(0.12f)))
+                st.addLayer(org.maplibre.android.style.layers.LineLayer("od-areas-line", "od-areas").withProperties(
+                    org.maplibre.android.style.layers.PropertyFactory.lineColor(android.graphics.Color.parseColor("#111114")),
+                    org.maplibre.android.style.layers.PropertyFactory.lineWidth(2.5f),
+                    org.maplibre.android.style.layers.PropertyFactory.lineDasharray(arrayOf(2f, 1.5f))))
+            }
+        }
+    }
+
     LaunchedEffect(mapView) {
         mapView.getMapAsync { m ->
             if (destroyed) return@getMapAsync
@@ -100,244 +135,255 @@ fun OfflineMapsScreen(onBack: () -> Unit) {
         }
     }
 
+    // Live size estimate for the framed area (updates when the camera settles).
+    var estimate by remember { mutableStateOf<Pair<Long, Long>?>(null) }   // tiles to bytes
+    DisposableEffect(map) {
+        val m = map
+        val listener = MapLibreMap.OnCameraIdleListener {
+            if (m != null && mapView.width > 0) {
+                val b = selectionBounds(mapView, m)
+                val tiles = tileCount(b, OfflineMaps.MIN_ZOOM.toInt(), OfflineMaps.MAX_ZOOM.toInt())
+                estimate = tiles to tiles * AVG_TILE_BYTES
+            }
+        }
+        m?.addOnCameraIdleListener(listener)
+        onDispose { m?.removeOnCameraIdleListener(listener) }
+    }
+    val freeBytes = remember { runCatching { android.os.StatFs(ctx.filesDir.path).availableBytes }.getOrDefault(0L) }
+
     Column(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 18.dp),
+            .statusBarsPadding()
+            // Whole page scrolls — except while a finger is on the map (pan/zoom the map instead).
+            .verticalScroll(androidx.compose.foundation.rememberScrollState(), enabled = !mapTouched)
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp),
     ) {
-        ScreenHeader(title = "Offline maps", onBack = onBack)
-
-        Text(
-            "Frame the area you need and download just its map tiles. Downloaded areas work with no signal while riding.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.5.sp,
-            modifier = Modifier.padding(bottom = 12.dp),
-        )
-
-        // Framing map with a fixed selection frame drawn over it.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .clip(RoundedCornerShape(20.dp)),
-        ) {
-            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
-            // Selection frame — the inset rectangle whose bounds get downloaded.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(SELECTION_INSET.dp),
-            ) {
-                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                    val stroke = 2.dp.toPx()
-                    drawRoundRect(
-                        color = Color(0xFF4285F4),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
-                    )
-                }
-            }
-            Text(
-                "Pan & zoom to frame the area",
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = GeistFamily,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xCC303134))
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RoundIcon(OpenDashIcons.ChevronLeft, "Back", onClick = onBack)
+            Spacer(Modifier.width(12.dp))
+            Text("Offline maps", color = MaterialTheme.colorScheme.onSurface, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                fontFamily = AppFont, letterSpacing = (-0.5).sp)
         }
+        Text("Download an area and ride it with no signal.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.5.sp, fontFamily = AppFont, modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 12.dp))
+
+        // Map with the selection frame: everything outside it is dimmed, like a crop tool.
+        // Watch (never consume) the whole gesture: page scroll is off only while a finger is on the map.
+        Box(Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(24.dp))
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    mapTouched = true
+                    do {
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    } while (ev.changes.any { it.pressed })
+                    mapTouched = false
+                }
+            }) {
+            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val inset = SELECTION_INSET.dp.toPx()
+                val r = 16.dp.toPx()
+                val frame = androidx.compose.ui.geometry.RoundRect(inset, inset, size.width - inset, size.height - inset,
+                    androidx.compose.ui.geometry.CornerRadius(r))
+                val outside = androidx.compose.ui.graphics.Path().apply {
+                    fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                    addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+                    addRoundRect(frame)
+                }
+                drawPath(outside, Color.Black.copy(alpha = 0.35f))
+                drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(frame) }, Ink,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+            }
+        }
+        Text(
+            estimate?.let { (t, b) -> "About ${OfflineMaps.formatSize(b)} · %,d tiles · ${OfflineMaps.formatSize(freeBytes)} free".format(t) }
+                ?: "Pan and zoom to frame the area",
+            color = if (estimate != null && estimate!!.second > freeBytes) UrgDue else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.5.sp, fontFamily = AppFont, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
 
         Spacer(Modifier.height(12.dp))
-
-        // Download banner or the download button.
         val dl = download
-        if (dl != null) {
-            DownloadBanner(dl)
-        } else {
-            OpenDashBtn(
-                "Download this area",
-                onClick = {
-                    val m = map ?: return@OpenDashBtn
-                    namingBounds = selectionBounds(mapView, m)
-                },
-                icon = OpenDashIcons.Download,
-                variant = BtnVariant.Primary,
-                size = BtnSize.Md,
-                modifier = Modifier.fillMaxWidth(),
-            )
+        if (dl != null) DownloadCard(dl)
+        else LimePill("Download this area", OpenDashIcons.Download, Modifier.fillMaxWidth(), fill = true) {
+            map?.let { namingBounds = selectionBounds(mapView, it) }
         }
 
-        Spacer(Modifier.height(18.dp))
-
-        Text(
-            "Downloaded areas",
-            color = MaterialTheme.colorScheme.primary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = GeistFamily,
-            modifier = Modifier.padding(bottom = 8.dp, start = 2.dp),
-        )
-
+        Text("Downloaded areas", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = AppFont, modifier = Modifier.padding(start = 4.dp, top = 22.dp, bottom = 10.dp))
         if (areas.isEmpty()) {
-            Text(
-                "No areas downloaded yet.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(start = 2.dp, top = 4.dp),
-            )
+            Text("Nothing downloaded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.5.sp,
+                fontFamily = AppFont, modifier = Modifier.padding(start = 4.dp))
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(areas, key = { it.id }) { area ->
-                    AreaRow(area)
-                }
-                item { Spacer(Modifier.height(12.dp)) }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(vertical = 4.dp),
+            ) {
+                areas.forEach { area -> key(area.id) { AreaRow(area) { deleting = area } } }
             }
         }
+        Spacer(Modifier.navigationBarsPadding().height(32.dp))
     }
 
     namingBounds?.let { bounds ->
-        NameAreaDialog(
+        NameAreaSheet(
             defaultName = "Area ${areas.size + 1}",
-            onConfirm = { name ->
-                OfflineMaps.startDownload(ctx, name, bounds)
-                namingBounds = null
-            },
+            sizeText = estimate?.let { "About ${OfflineMaps.formatSize(it.second)}" },
+            onConfirm = { name -> OfflineMaps.startDownload(ctx, name, bounds); namingBounds = null },
             onDismiss = { namingBounds = null },
         )
     }
-}
-
-@Composable
-private fun DownloadBanner(dl: OfflineMaps.Download) {
-    Surface(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when {
-                            dl.error != null -> "Download failed"
-                            dl.done -> "\"${dl.name}\" downloaded"
-                            else -> "Downloading \"${dl.name}\"…"
-                        },
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = GeistFamily,
-                    )
-                    Text(
-                        dl.error ?: if (dl.done) OfflineMaps.formatSize(dl.sizeBytes)
-                            else "${dl.percent}% · ${OfflineMaps.formatSize(dl.sizeBytes)}",
-                        color = if (dl.error != null) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        fontFamily = if (dl.error != null) GeistFamily else GeistMonoFamily,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                if (dl.done || dl.error != null) {
-                    OpenDashIconBtn(icon = OpenDashIcons.X, onClick = { OfflineMaps.clearDownloadStatus() }, size = 38.dp)
-                } else {
-                    TextButton(onClick = { OfflineMaps.cancelDownload() }) { Text("Cancel") }
-                }
-            }
-            if (dl.error == null && !dl.done) {
-                Spacer(Modifier.height(10.dp))
-                if (dl.percent > 0) {
-                    LinearProgressIndicator(
-                        progress = { dl.percent / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-            }
-        }
+    deleting?.let { area ->
+        DeleteAreaSheet(area, onDelete = { OfflineMaps.delete(area); deleting = null }, onDismiss = { deleting = null })
     }
 }
 
 @Composable
-private fun AreaRow(area: OfflineMaps.Area) {
-    var confirmDelete by remember { mutableStateOf(false) }
-    Surface(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Icon(OpenDashIcons.Navi, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(14.dp))
+private fun DownloadCard(dl: OfflineMaps.Download) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(InkCard).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(area.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = GeistFamily)
-                val sub = if (area.complete) {
-                    val size = OfflineMaps.formatSize(area.sizeBytes)
-                    val poi = if (area.placesCount > 0) "${area.placesCount} places indexed" else "Search index failed"
-                    "$size · $poi"
-                } else "Incomplete · ${OfflineMaps.formatSize(area.sizeBytes)}"
                 Text(
-                    sub,
-                    color = if (area.complete && area.placesCount == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp, fontFamily = GeistMonoFamily,
-                    modifier = Modifier.padding(top = 2.dp),
+                    when { dl.error != null -> "Download failed"; dl.done -> "${dl.name} is ready"; else -> "Downloading ${dl.name}" },
+                    color = OnInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont,
+                )
+                Text(
+                    dl.error ?: if (dl.done) "${OfflineMaps.formatSize(dl.sizeBytes)} saved for offline use"
+                    else "${dl.percent}% · ${OfflineMaps.formatSize(dl.sizeBytes)}",
+                    color = if (dl.error != null) UrgDue else OnInkMuted, fontSize = 12.5.sp, fontFamily = AppFont,
                 )
             }
-            OpenDashIconBtn(icon = OpenDashIcons.Trash, onClick = { confirmDelete = true }, size = 40.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(InkCardHi)
+                    .clickable { if (dl.done || dl.error != null) OfflineMaps.clearDownloadStatus() else OfflineMaps.cancelDownload() },
+            ) { Icon(OpenDashIcons.X, if (dl.done || dl.error != null) "Dismiss" else "Cancel download", tint = OnInk, modifier = Modifier.size(16.dp)) }
         }
-    }
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete \"${area.name}\"?") },
-            text = { Text("This removes the downloaded tiles for this area.") },
-            confirmButton = {
-                TextButton(onClick = { OfflineMaps.delete(area); confirmDelete = false }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
+        if (dl.error == null && !dl.done) {
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(InkCardHi)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth((dl.percent / 100f).coerceIn(0.03f, 1f))
+                    .clip(androidx.compose.foundation.shape.CircleShape).background(Lime))
+            }
+        }
     }
 }
 
 @Composable
-private fun NameAreaDialog(defaultName: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
-    var name by remember { mutableStateOf(defaultName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Name this area") },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                singleLine = true,
-                label = { Text("Area name") },
+private fun AreaRow(area: OfflineMaps.Area, onDelete: () -> Unit) {
+    val indexing = area.name in OfflineMaps.indexing.collectAsState().value
+    val failed = area.name in OfflineMaps.indexFailed.collectAsState().value
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) { Icon(OpenDashIcons.Mountains, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(19.dp)) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(area.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = AppFont)
+            val bad = !area.complete || (area.placesCount == 0 && !indexing)
+            Text(
+                when {
+                    !area.complete -> "Incomplete · ${OfflineMaps.formatSize(area.sizeBytes)}"
+                    indexing -> "${OfflineMaps.formatSize(area.sizeBytes)} · indexing search…"
+                    failed -> "${OfflineMaps.formatSize(area.sizeBytes)} · search index failed · tap to retry"
+                    area.placesCount == 0 -> "${OfflineMaps.formatSize(area.sizeBytes)} · search not indexed · tap to retry"
+                    else -> "${OfflineMaps.formatSize(area.sizeBytes)} · %,d places".format(area.placesCount)
+                },
+                color = if (bad) UrgSoon else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = AppFont,
+                modifier = if (area.complete && area.placesCount == 0 && !indexing)
+                    Modifier.clickable { OfflineMaps.retryIndex(area) } else Modifier,
             )
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(name) }) { Text("Download") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            // Indexing needs internet (Overpass); one request, so an indeterminate bar.
+            if (indexing) androidx.compose.material3.LinearProgressIndicator(
+                color = Lime, trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).clip(androidx.compose.foundation.shape.CircleShape),
+            )
+        }
+        RoundIcon(OpenDashIcons.Trash, "Delete ${area.name}", onClick = onDelete)
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun OSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = null,
+        sheetGesturesEnabled = false,
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 20.dp).padding(top = 18.dp, bottom = 16.dp), content = content)
+    }
+}
+
+@Composable
+internal fun OSheetHead(title: String, sub: String?, onClose: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = AppFont)
+            if (sub != null) Text(sub, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont)
+        }
+        RoundIcon(OpenDashIcons.X, "Close", onClick = onClose)
+    }
+}
+
+@Composable
+private fun NameAreaSheet(defaultName: String, sizeText: String?, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(defaultName) }
+    OSheet(onDismiss) {
+        OSheetHead("Name this area", sizeText, onDismiss)
+        Spacer(Modifier.height(16.dp))
+        FieldLabel("Name")
+        InputBox(name, { name = it.take(40) }, "e.g. Spiti valley")
+        Spacer(Modifier.height(20.dp))
+        LimePill("Download", OpenDashIcons.Download, Modifier.fillMaxWidth(), fill = true) { onConfirm(name) }
+    }
+}
+
+@Composable
+private fun DeleteAreaSheet(area: OfflineMaps.Area, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    OSheet(onDismiss) {
+        OSheetHead("Delete ${area.name}?", "Frees ${OfflineMaps.formatSize(area.sizeBytes)}. You'll need signal to ride there again.", onDismiss)
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("Keep", Modifier.weight(1f), dark = false, onClick = onDismiss)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.weight(1f).clip(androidx.compose.foundation.shape.CircleShape).background(UrgDue)
+                    .clickable(onClick = onDelete).padding(vertical = 14.dp),
+            ) { Text("Delete", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont) }
+        }
+    }
+}
+
+/** Rough average for OpenFreeMap vector tiles across z6 to z16 (calibrated on a real download). */
+private const val AVG_TILE_BYTES = 5_000L
+
+/** Number of tiles covering [b] across zoom levels [z0]..[z1] (web mercator). */
+private fun tileCount(b: LatLngBounds, z0: Int, z1: Int): Long {
+    fun x(lon: Double, z: Int) = ((lon + 180.0) / 360.0 * (1 shl z)).toInt()
+    fun y(lat: Double, z: Int): Int {
+        val r = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+        return ((1 - kotlin.math.ln(kotlin.math.tan(r) + 1 / kotlin.math.cos(r)) / Math.PI) / 2 * (1 shl z)).toInt()
+    }
+    var n = 0L
+    for (z in z0..z1) {
+        val dx = (x(b.longitudeEast, z) - x(b.longitudeWest, z)).let { kotlin.math.abs(it) } + 1
+        val dy = (y(b.latitudeSouth, z) - y(b.latitudeNorth, z)).let { kotlin.math.abs(it) } + 1
+        n += dx.toLong() * dy
+    }
+    return n
 }
 
 /** Inset from the map edge to the selection frame, in dp — must match the drawn frame. */
-private const val SELECTION_INSET = 16f
+private const val SELECTION_INSET = 22f
 
 /** Bounds of the on-screen selection frame, from its pixel corners. */
 private fun selectionBounds(mapView: MapView, map: MapLibreMap): LatLngBounds {
