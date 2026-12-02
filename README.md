@@ -1,6 +1,3 @@
-> [!WARNING]
-> Royal Enfield contacted the OpenDash project, and after discussions the project is removing dash connection/projection protocols, proprietary code, and dash wallpaper functionality from future releases. OpenDash is being refocused as a clean, independent app around route preview, vehicle management, maintenance, garage, expenses, and downloadable wallpapers. Existing dash-related builds may continue to work only while the dash still allows them, but dash connection issues will not be fixed going forward.
-
 # OpenDash
 
 OpenDash is an open-source Android app for motorcycle ownership, trip prep, and ride-adjacent tools. The project is moving forward without dash connection, projection, reverse-engineered protocol, or proprietary integration code.
