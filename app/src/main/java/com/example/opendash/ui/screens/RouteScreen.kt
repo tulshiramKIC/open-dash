@@ -247,9 +247,11 @@ fun RouteScreen(
             // ── Full-screen map ──
             // Blue-dot compass beam: follows the phone's orientation while standing still,
             // hands off to GPS travel bearing once moving (camera never rotates with it).
-            // Pure heading-up, like the dash: GPS travel direction only, never the compass
-            // (it spins with however the phone is held/mounted). Stopped = hold last heading.
-            val dotBearing = dashUi.riderBearing
+            // Like Google: stopped/walking (< 5 km/h) the arrow follows the phone's compass;
+            // riding, GPS travel direction. The map camera always uses GPS (riderBearing below).
+            val deviceAzimuth by rememberDeviceAzimuth()
+            val dotBearing =
+                if ((dashUi.speedKmh ?: 0) < 5) deviceAzimuth else dashUi.riderBearing
             OpenDashMap(
                 // Fit routes into the area between the from/to card and the bottom sheet.
                 // Fit area: preview = between from/to card and sheet; ride overview = between

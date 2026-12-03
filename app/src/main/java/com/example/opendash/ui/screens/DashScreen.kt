@@ -303,6 +303,9 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                         .align(Alignment.TopCenter)
                         .then(androidx.compose.ui.Modifier.onSizeChanged { previewWidthDp = with(density) { it.width.toDp().value } })
                 ) {
+                    // Like Google: stopped/walking the arrow follows the compass; riding, GPS.
+                    val deviceAzimuth by rememberDeviceAzimuth()
+                    val stationary = (ui.speedKmh ?: 0) < 5
                     // Streaming: show the EXACT frame sent to the dash (map, arrow, labels).
                     val live = liveFrame
                     if (live != null) androidx.compose.foundation.Image(
@@ -323,7 +326,7 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                         showAttribution = false,
                         riderIconScale = 1.35f,
                         cameraAheadOffset = true,
-                        markerBearing = null,   // GPS heading only, same as the real dash (no compass)
+                        markerBearing = if (stationary) deviceAzimuth else null,
                         bikeMarker = bikeMarker,
                         // Group Ride is deliberately absent here: peers render ONLY on the
                         // Navigate map — the dash stays a clean solo-navigation surface.
