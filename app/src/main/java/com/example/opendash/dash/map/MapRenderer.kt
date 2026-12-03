@@ -72,7 +72,7 @@ class MapRenderer(private val tiles: TileProvider) {
         colorFilter = ColorMatrixColorFilter(m)
     }
     private val routeCasing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; style = Paint.Style.STROKE
+        color = Color.parseColor(com.example.opendash.ui.theme.RouteColors.STROKE); style = Paint.Style.STROKE
         strokeWidth = 11f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     // Ridden part of the route: flat grey — congestion/blue only matter ahead.
@@ -81,7 +81,7 @@ class MapRenderer(private val tiles: TileProvider) {
         strokeWidth = 6f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = routeBlue; style = Paint.Style.STROKE
+        color = Color.parseColor(com.example.opendash.ui.theme.RouteColors.ACTIVE); style = Paint.Style.STROKE
         strokeWidth = 6f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
     // Alternative routes: grey, thinner, drawn under the active blue route.
@@ -190,10 +190,10 @@ class MapRenderer(private val tiles: TileProvider) {
             routePath.reset()
             routePath.moveTo(sx(f.route[0].lng), sy(f.route[0].lat))
             for (i in 1 until f.route.size) routePath.lineTo(sx(f.route[i].lng), sy(f.route[i].lat))
-            canvas.drawPath(routePath, routeCasing)
 
             val split = f.travelledIdx.coerceIn(0, f.route.size - 1)
             if (split > 0) {
+                // Ridden part: plain grey, no outline (matches the phone map).
                 routePath.reset()
                 routePath.moveTo(sx(f.route[0].lng), sy(f.route[0].lat))
                 for (i in 1..split) routePath.lineTo(sx(f.route[i].lng), sy(f.route[i].lat))
@@ -201,8 +201,10 @@ class MapRenderer(private val tiles: TileProvider) {
                 routePath.reset()
                 routePath.moveTo(sx(f.route[split].lng), sy(f.route[split].lat))
                 for (i in split + 1 until f.route.size) routePath.lineTo(sx(f.route[i].lng), sy(f.route[i].lat))
+                canvas.drawPath(routePath, routeCasing)
                 canvas.drawPath(routePath, routePaint)
             } else {
+                canvas.drawPath(routePath, routeCasing)
                 canvas.drawPath(routePath, routePaint)
             }
         }

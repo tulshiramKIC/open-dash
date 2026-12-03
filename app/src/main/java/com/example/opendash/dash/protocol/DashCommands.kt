@@ -10,6 +10,18 @@ object DashCommands {
 
     // ── Auth ──────────────────────────────────────────────────────────────
     /** q3c.e — "request auth / send me your RSA public key". */
+    /** Ask the cluster for its software versions (RE app f47.K: TLV 0A 02 AA55…). The dash answers
+     *  with 0B 02: value[0]=AA ok, then 8-byte partition entries from value[2]; each holds ASCII
+     *  "MM.mm"-style digits at entry offsets 3,4 and 6,7. Entry #1 is the app firmware (e.g. 11.63). */
+    fun swVersionRequest() = "001D000200000000020100054B314720000A020008AA55000000000000".hexToBytes()
+
+    /** Text safe for the dash: first line only (Google instructions add "\nPass by …"), no
+     *  control characters, single spaces. A raw newline reaches the dash's text fields as-is. */
+    fun dashText(s: String): String =
+        s.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+            .filter { it >= ' ' && it != '\u007F' }
+            .replace(Regex("\\s+"), " ").trim()
+
     fun authRequest() = "0016000200000000020100054b314720000804000101".hexToBytes()
 
     /** q3c.d — RSA-encrypted (SSID ‖ AES-256 key). Ciphertext must be 128 B. */
@@ -167,7 +179,7 @@ object DashCommands {
         totalUnit: Int? = null,
         etaHHMM: String? = null,   // 4 ASCII digits, e.g. "1845"
     ): ByteArray {
-        val rt = title.toByteArray(Charsets.UTF_8).let {
+        val rt = dashText(title).toByteArray(Charsets.UTF_8).let {
             if (it.size > 60) it.copyOf(60) else it
         } + 0x00.toByte()
 
@@ -288,7 +300,7 @@ object DashCommands {
     private const val MEDIA_FIELD_MAX = 20
 
     private fun mediaField(value: String): ByteArray =
-        value.take(MEDIA_FIELD_MAX).toByteArray(Charsets.UTF_8)
+        dashText(value).take(MEDIA_FIELD_MAX).toByteArray(Charsets.UTF_8)
 
     /** Now-playing field: ≤19 chars, one byte each (Latin-1, clamped) — matches dash-nav. */
     private fun musicField(value: String): ByteArray {

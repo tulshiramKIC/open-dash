@@ -52,6 +52,9 @@ internal fun Segmented(
     options: List<String>,
     selected: Int,
     track: Color = MaterialTheme.colorScheme.surfaceContainer,
+    /** Options shown dimmed; tapping one calls [onLocked] instead of selecting it. */
+    locked: Set<Int> = emptySet(),
+    onLocked: (Int) -> Unit = {},
     onSelect: (Int) -> Unit,
 ) {
     Row(
@@ -63,7 +66,8 @@ internal fun Segmented(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.weight(1f).clip(CircleShape)
                     .background(if (on) Ink else Color.Transparent)
-                    .clickable { onSelect(i) }
+                    .clickable { if (i in locked) onLocked(i) else onSelect(i) }
+                    .alpha(if (i in locked) 0.4f else 1f)
                     .padding(vertical = 10.dp),
             ) {
                 Text(label, color = if (on) OnInk else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -426,6 +430,18 @@ internal fun ConfirmSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (cancel != null) PillButton(cancel, Modifier.weight(1f), dark = false, onClick = onDismiss)
             PillButton(confirm, Modifier.weight(1f), dark = !danger, textColor = if (danger) Color(0xFFD64545) else null, onClick = onConfirm)
+        }
+    }
+}
+
+/** Small outlined "i" button that opens an explanation sheet. 32 dp touch target, 22 dp ring. */
+@Composable
+internal fun InfoDot(onClick: () -> Unit) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onClick)) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(22.dp)
+            .border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)) {
+            Text("i", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, fontFamily = AppFont)
         }
     }
 }

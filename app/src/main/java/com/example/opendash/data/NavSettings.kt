@@ -20,11 +20,17 @@ object NavSettings {
     private const val KEY_ROAD_NAME_ON_DASH = "road_name_on_dash"
     private const val KEY_GOOGLE_MAPS = "google_map_images"
     private const val KEY_MAP_MODE = "map_mode"
-    private const val KEY_DASH_MAPLIBRE = "dash_maplibre"
+    private const val KEY_ROUTING = "routing_provider"
+    private const val KEY_OLD_DASH = "dash_old_renderer"
     private const val KEY_RIDERS_ON_DASH = "riders_on_dash"
 
     private val _liveTraffic = MutableStateFlow(false)
     val liveTraffic = _liveTraffic.asStateFlow()
+
+    private val _expensesEnabled = MutableStateFlow(true)
+    val expensesEnabled = _expensesEnabled.asStateFlow()
+    private val _garageEnabled = MutableStateFlow(true)
+    val garageEnabled = _garageEnabled.asStateFlow()
 
     private val _customTrailsEnabled = MutableStateFlow(true)
     val customTrailsEnabled = _customTrailsEnabled.asStateFlow()
@@ -52,16 +58,29 @@ object NavSettings {
     val googleMaps = _googleMaps.asStateFlow()
 
     /** App map look: 0 = Auto (night between sunset and sunrise), 1 = Day, 2 = Night. */
+    /** Preferred routing provider: 0 Auto, 1 Google, 3 Mapbox. The others still take over on failure. */
+    private val _routing = MutableStateFlow(0)
+    val routing = _routing.asStateFlow()
+    fun setRouting(context: Context, v: Int) {
+        _routing.value = v
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_ROUTING, v).apply()
+    }
+
     private val _mapMode = MutableStateFlow(0)
     val mapMode = _mapMode.asStateFlow()
 
-    /** Dash video drawn by MapLibre off-screen (beta) instead of map pictures. Next connect. */
-    private val _dashMapLibre = MutableStateFlow(false)
-    val dashMapLibre = _dashMapLibre.asStateFlow()
-    fun setDashMapLibre(context: Context, on: Boolean) {
-        _dashMapLibre.value = on
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DASH_MAPLIBRE, on).apply()
+    /**
+     * The dash follows the chosen map: OpenFreeMap → MapLibre drawn off-screen on the GPU;
+     * Google → map pictures (Google tiles). [oldDashRenderer] is the OpenFreeMap-tab fallback to
+     * the picture renderer (OpenStreetMap) until MapLibre is proven on the bike. Next connect.
+     */
+    private val _oldDashRenderer = MutableStateFlow(false)
+    val oldDashRenderer = _oldDashRenderer.asStateFlow()
+    fun setOldDashRenderer(context: Context, on: Boolean) {
+        _oldDashRenderer.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OLD_DASH, on).apply()
     }
+    fun mapLibreDash(): Boolean = !googleMaps.value && !oldDashRenderer.value
 
     /** Show group-ride riders (pins + edge badges) on the dash video. */
     private val _ridersOnDash = MutableStateFlow(true)
@@ -132,13 +151,17 @@ object NavSettings {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _liveTraffic.value = prefs.getBoolean(KEY_LIVE_TRAFFIC, false)
         _customTrailsEnabled.value = prefs.getBoolean(KEY_CUSTOM_TRAILS, true)
+        _expensesEnabled.value = prefs.getBoolean("expenses_enabled", true)
+        _garageEnabled.value = prefs.getBoolean("garage_enabled", true)
         _bikeMarker.value = prefs.getBoolean(KEY_BIKE_MARKER, false)
         _musicAlwaysOn.value = prefs.getBoolean(KEY_MUSIC_ALWAYS, true)
         _dashTurnCircle.value = prefs.getBoolean(KEY_DASH_TURN_CIRCLE, true)
         _roadNameOnDash.value = prefs.getBoolean(KEY_ROAD_NAME_ON_DASH, true)
         _googleMaps.value = prefs.getBoolean(KEY_GOOGLE_MAPS, true)
         _mapMode.value = prefs.getInt(KEY_MAP_MODE, 0)
-        _dashMapLibre.value = prefs.getBoolean(KEY_DASH_MAPLIBRE, false)
+        _routing.value = prefs.getInt(KEY_ROUTING, 0)
+        ApiUsage.init(context)
+        _oldDashRenderer.value = prefs.getBoolean(KEY_OLD_DASH, false)
         _ridersOnDash.value = prefs.getBoolean(KEY_RIDERS_ON_DASH, true)
     }
 
@@ -146,6 +169,16 @@ object NavSettings {
         _liveTraffic.value = on
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_LIVE_TRAFFIC, on).apply()
+    }
+
+    fun setExpensesEnabled(context: Context, on: Boolean) {
+        _expensesEnabled.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("expenses_enabled", on).apply()
+    }
+
+    fun setGarageEnabled(context: Context, on: Boolean) {
+        _garageEnabled.value = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("garage_enabled", on).apply()
     }
 
     fun setCustomTrailsEnabled(context: Context, on: Boolean) {

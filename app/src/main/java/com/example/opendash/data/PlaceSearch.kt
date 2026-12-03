@@ -49,7 +49,8 @@ object PlaceSearch {
         context: Context? = null,
     ): List<Place> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        if (com.example.opendash.data.ApiKeys.googleMaps.isNotBlank()) {
+        if (com.example.opendash.data.ApiKeys.googleMaps.isNotBlank() &&
+            !com.example.opendash.data.ApiUsage.blocked(com.example.opendash.data.ApiUsage.GOOGLE_PLACES)) {
             val google = googleSuggest(query, proxLat, proxLng, sessionToken)
             if (google.isNotEmpty()) return@withContext google
         }
@@ -209,6 +210,7 @@ object PlaceSearch {
     }
 
     private fun postJson(url: String, json: String, apiKey: String): String {
+        com.example.opendash.data.ApiUsage.add(com.example.opendash.data.ApiUsage.GOOGLE_PLACES)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8_000

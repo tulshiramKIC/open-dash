@@ -45,6 +45,8 @@ class DashKeepAliveService : Service() {
         const val REASON_DASH  = "dash"
         const val REASON_TRAIL = "trail"
         const val REASON_RIDE  = "ride"
+        /** Auto-connect: waiting for the paired dash's Wi-Fi. No wake/Wi-Fi locks held. */
+        const val REASON_WAIT  = "wait"
         private val reasons = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
         fun start(context: Context, reason: String = REASON_DASH) {
@@ -55,12 +57,14 @@ class DashKeepAliveService : Service() {
         }
 
         fun stop(context: Context, reason: String = REASON_DASH) {
-            val removed = reasons.remove(reason)
-            if (!removed) return
+            reasons.remove(reason)
+            // Even if this reason wasn't recorded (process restarted), stop when nothing is left.
             if (reasons.isEmpty()) {
-                context.startService(
-                    Intent(context, DashKeepAliveService::class.java).setAction(ACTION_STOP)
-                )
+                // runCatching: startService from the background throws on Android 8+; if we're in
+                // the background and the service isn't running there's nothing to stop anyway.
+                runCatching {
+                    context.startService(Intent(context, DashKeepAliveService::class.java).setAction(ACTION_STOP))
+                }
             } else {
                 // Still held by another feature — just refresh the notification text.
                 context.startService(
@@ -88,10 +92,14 @@ class DashKeepAliveService : Service() {
         internal fun notificationContent(): Pair<String, String> = when {
             REASON_DASH in reasons ->
                 "Streaming to dash" to "Screen can stay off"
+            REASON_WAIT in reasons && reasons.size == 1 ->
+                "Waiting for your bike" to "Connects when the dash turns on"
             REASON_TRAIL in reasons ->
                 "Recording trail" to "GPS trail recording is running"
-            else ->
+            REASON_RIDE in reasons ->
                 "Group ride" to "Sharing your live location"
+            else ->
+                "OpenDash" to "Running"
         }
     }
 
@@ -101,10 +109,15 @@ class DashKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            else        -> startForegroundLocks()
+        // Nothing holds the service (explicit stop, or Android restarted it after the process
+        // died and the in-memory reasons are gone): remove the notification and shut down,
+        // instead of showing a stale "Group ride" card forever.
+        if (intent?.action == ACTION_STOP || reasons.isEmpty()) {
+            DebugLog.i(TAG) { if (intent == null) "Restarted with nothing to do — stopping" else "Stop requested" }
+            shutDown()
+            return START_NOT_STICKY
         }
+        startForegroundLocks()
         // START_STICKY: if the OS kills us under memory pressure, restart so the
         // ride keeps streaming.
         return START_STICKY
@@ -124,8 +137,14 @@ class DashKeepAliveService : Service() {
         } else {
             startForeground(NOTIF_ID, buildNotification())
         }
-        acquireLocks()
-        DebugLog.i(TAG) { "Foreground service up — wake+wifi locks held" }
+        // Waiting for the bike costs nothing extra: only hold locks while something is active.
+        if (reasons.any { it != REASON_WAIT }) {
+            acquireLocks()
+            DebugLog.i(TAG) { "Foreground service up — wake+wifi locks held" }
+        } else {
+            releaseLocks()
+            DebugLog.i(TAG) { "Foreground service up — waiting for the bike (no locks)" }
+        }
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -161,7 +180,16 @@ class DashKeepAliveService : Service() {
         wifiLock = null
     }
 
+    private fun shutDown() {
+        releaseLocks()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+        else @Suppress("DEPRECATION") stopForeground(true)
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+        stopSelf()
+    }
+
     override fun onDestroy() {
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID) }
         releaseLocks()
         DebugLog.i(TAG) { "Foreground service stopped — locks released" }
         super.onDestroy()

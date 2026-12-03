@@ -247,9 +247,9 @@ fun RouteScreen(
             // ── Full-screen map ──
             // Blue-dot compass beam: follows the phone's orientation while standing still,
             // hands off to GPS travel bearing once moving (camera never rotates with it).
-            val deviceAzimuth by rememberDeviceAzimuth()
-            val dotBearing =
-                if ((dashUi.speedKmh ?: 0) < 5) deviceAzimuth else dashUi.riderBearing
+            // Pure heading-up, like the dash: GPS travel direction only, never the compass
+            // (it spins with however the phone is held/mounted). Stopped = hold last heading.
+            val dotBearing = dashUi.riderBearing
             OpenDashMap(
                 // Fit routes into the area between the from/to card and the bottom sheet.
                 // Fit area: preview = between from/to card and sheet; ride overview = between
@@ -282,7 +282,8 @@ fun RouteScreen(
                 navMode = isActiveNavigation && !navOverview,
                 // Heading-up 3D ride view (compass when stopped, GPS when moving), rider low on
                 // screen with the road ahead; north-up toggle gives a flat 2D view.
-                riderBearing = if (isActiveNavigation && !navOverview) dotBearing else 0f,
+                // Camera follows GPS travel direction only (same as the dash); the compass only turns the arrow.
+                riderBearing = if (isActiveNavigation && !navOverview) dashUi.riderBearing else 0f,
                 cameraAheadOffset = isActiveNavigation && !navOverview,
                 zoom = if (isActiveNavigation && !navOverview) 16.5 else null,
                 navTiltDeg = if (isActiveNavigation && !navOverview) 50.0 else 0.0,
@@ -1465,7 +1466,7 @@ private tailrec fun findActivity(c: android.content.Context): androidx.activity.
     if (c is androidx.activity.ComponentActivity) c
     else findActivity((c as android.content.ContextWrapper).baseContext)
 
-private fun maneuverIcon(t: com.example.opendash.dash.nav.ManeuverType?): androidx.compose.ui.graphics.vector.ImageVector = when (t) {
+internal fun maneuverIcon(t: com.example.opendash.dash.nav.ManeuverType?): androidx.compose.ui.graphics.vector.ImageVector = when (t) {
     com.example.opendash.dash.nav.ManeuverType.TURN_LEFT, com.example.opendash.dash.nav.ManeuverType.SHARP_LEFT -> OpenDashIcons.TurnLeft
     com.example.opendash.dash.nav.ManeuverType.TURN_RIGHT, com.example.opendash.dash.nav.ManeuverType.SHARP_RIGHT -> OpenDashIcons.TurnRight
     com.example.opendash.dash.nav.ManeuverType.SLIGHT_LEFT -> OpenDashIcons.SlightLeft

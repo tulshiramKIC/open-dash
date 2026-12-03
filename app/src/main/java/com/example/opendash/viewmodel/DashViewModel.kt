@@ -56,6 +56,8 @@ data class DashUiState(
     val maneuver: String? = null,
     val maneuverType: com.example.opendash.dash.nav.ManeuverType? = null,
     val nextTurnM: Double? = null,
+    /** Text of the dash's olive route banner (arrival + time left), mirrored in Dash view. */
+    val dashBanner: String? = null,
     /** The turn right after the next one, when it comes soon after (for a "Then" hint). */
     val thenManeuverType: com.example.opendash.dash.nav.ManeuverType? = null,
     /** Where the next turn is, for the on-map turn label. */
@@ -129,6 +131,37 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private val mediaOverlayRect = android.graphics.RectF()
 
     private var userWantsConnection = false
+    private var wifiRetries = 0
+    private var noAnswerStreak = 0
+    private var authFailStreak = 0
+
+    /**
+     * Failure-specific automatic fixes, on top of the plain session retry/backoff:
+     *  - dash silent 3× in a row → drop and re-request the Wi-Fi link (fresh network + sockets),
+     *  - login refused 2× → rescan for the dash's exact network name (a wrong name fails auth).
+     */
+    private fun autoFix(msg: String) {
+        if (!userWantsConnection) return
+        when {
+            msg.startsWith("No answer", true) -> if (++noAnswerStreak >= 3) {
+                noAnswerStreak = 0
+                DebugLog.w("DashViewModel") { "Auto-fix: dash silent 3×, resetting the Wi-Fi link" }
+                viewModelScope.launch {
+                    session.disconnect(); wifiManager.disconnect()
+                    delay(2_000)
+                    if (userWantsConnection) requestDashLink()
+                }
+            }
+            msg.contains("Auth", true) -> if (++authFailStreak >= 2) {
+                authFailStreak = 0
+                val found = wifiManager.findDashSsid(dashConfig.ssidPrefix)
+                if (found != null && found != dashConfig.ssid) {
+                    DebugLog.w("DashViewModel") { "Auto-fix: login refused, dash network name differs from saved, asking to re-pair" }
+                    requestPairingConfirmation(found)
+                }
+            }
+        }
+    }
 
     // ── Navigation/map state read by the 4 fps frame loop ──
     @Volatile private var destLat: Double? = null
@@ -252,6 +285,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         com.example.opendash.data.NavSettings.init(app)
         com.example.opendash.data.ApiKeys.init(app)
         com.example.opendash.data.GroupRide.init(app)
+        com.example.opendash.data.DashFirmware.init(app)
         if (MediaInfoProvider.isAccessGranted(app)) {
             mediaInfo.start()
         }
@@ -298,6 +332,14 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             wifiManager.state.collect { ws ->
                 when (ws.status) {
                     WifiConnStatus.CONNECTED -> {
+                        wifiRetries = 0
+                        // Auto-connect: the paired dash just appeared → start the full session.
+                        if (autoWaiting && !userWantsConnection) {
+                            autoWaiting = false
+                            DebugLog.i("DashViewModel") { "Auto-connect: dash Wi-Fi appeared, connecting" }
+                            DashKeepAliveService.stop(getApplication(), DashKeepAliveService.REASON_WAIT)
+                            connect()
+                        }
                         refreshStage()
                         if (userWantsConnection &&
                             session.state.value in listOf(DashState.IDLE, DashState.ERROR)
@@ -312,7 +354,18 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
-                    WifiConnStatus.ERROR -> { _ui.value = _ui.value.copy(errorMessage = ws.error); refreshStage() }
+                    WifiConnStatus.ERROR -> {
+                        _ui.value = _ui.value.copy(errorMessage = ws.error); refreshStage()
+                        if (ws.error?.contains("cancel", true) != true) {
+                            com.example.opendash.data.ConnectionReports.failed("Wi-Fi: ${ws.error ?: "couldn't join"}")
+                            // Auto-fix: ask Android for the network again (twice, 5 s apart).
+                            if (userWantsConnection && wifiRetries < 2) {
+                                wifiRetries++
+                                DebugLog.w("DashViewModel") { "Auto-fix: Wi-Fi join failed, re-requesting (#$wifiRetries)" }
+                                viewModelScope.launch { delay(5_000); if (userWantsConnection) requestDashLink() }
+                            }
+                        }
+                    }
                     else -> refreshStage()
                 }
             }
@@ -321,7 +374,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             session.state.collect { state ->
                 refreshStage()
-                if (state == DashState.READY) { sessionBackoffMs = 2_000L; startStream() }
+                if (state == DashState.READY) {
+                    sessionBackoffMs = 2_000L; noAnswerStreak = 0; authFailStreak = 0; startStream()
+                    com.example.opendash.data.ConnectionReports.succeeded()
+                }
                 // Session died (auth failure, or the RX watchdog saw the dash go silent) while
                 // Wi-Fi is still up: retry with backoff 2 → 15 s, like dash-nav. Wi-Fi drops are
                 // handled by the Wi-Fi collector above.
@@ -348,7 +404,13 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        session.onError = { msg -> _ui.value = _ui.value.copy(errorMessage = msg); refreshStage() }
+        session.onError = { msg ->
+            _ui.value = _ui.value.copy(errorMessage = msg); refreshStage()
+            com.example.opendash.data.ConnectionReports.failed(msg)
+            autoFix(msg)
+        }
+        // Paired dash + auto-connect on: start waiting for the bike as soon as the app runs.
+        viewModelScope.launch { delay(1_500); startAutoConnectWaiting() }
         session.onButton = { btn ->
             val code = btn.toInt() and 0xFF
             val call = CallInfoProvider.incomingCall.value
@@ -448,12 +510,18 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+        requestDashLink()
+    }
+
+    /** Join the dash Wi-Fi (or start the session if already joined). Shared by connect() and
+     *  the automatic fixes, so a fix never re-runs connect()'s ride/location side effects. */
+    private fun requestDashLink() {
         when {
             wifiManager.state.value.status == WifiConnStatus.CONNECTED ->
                 connectSessionWhenSsidResolved()
             // Known SSID (stored or just found by scan) → exact connect + correct auth.
             dashConfig.ssid.isNotBlank() ->
-                wifiManager.connect(dashConfig.ssid, dashConfig.password)
+                wifiManager.connect(dashConfig.ssid, dashConfig.password, bssid = dashConfig.bssid)
             // Couldn't find it in scan results — fall back to prefix discovery so we at
             // least associate (auth may still need the SSID; a rescan usually fixes it).
             else ->
@@ -461,7 +529,48 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ── Companion pairing + auto-connect ────────────────────────────────────
+
+    @Volatile private var autoWaiting = false
+
+    val isCompanionPaired: Boolean
+        get() = com.example.opendash.dash.DashCompanion.isPaired(getApplication()) && dashConfig.bssid.isNotBlank()
+
+    /** System pairing chooser returned this dash: trust it (the rider picked it). */
+    fun onCompanionPaired(ssid: String, bssid: String) {
+        dashConfig.ssid = ssid
+        dashConfig.bssid = bssid
+        _ui.value = _ui.value.copy(ssid = ssid, pendingPairingSsid = null)
+        startAutoConnectWaiting()
+    }
+
+    fun setAutoConnect(on: Boolean) {
+        dashConfig.autoConnect = on
+        if (on) startAutoConnectWaiting() else stopAutoConnectWaiting()
+    }
+
+    val autoConnectEnabled: Boolean get() = dashConfig.autoConnect
+
+    /** Keep an open Wi-Fi request for the paired dash; Android joins it (no prompt, thanks to
+     *  pairing) as soon as the bike is switched on, and the collector then connects. */
+    fun startAutoConnectWaiting() {
+        if (userWantsConnection || autoWaiting || !dashConfig.autoConnect || !isCompanionPaired) return
+        if (dashConfig.ssid.isBlank()) return
+        autoWaiting = true
+        DebugLog.i("DashViewModel") { "Auto-connect: waiting for the paired dash" }
+        DashKeepAliveService.start(getApplication(), DashKeepAliveService.REASON_WAIT)
+        wifiManager.connect(dashConfig.ssid, dashConfig.password, bssid = dashConfig.bssid, waitIndefinitely = true)
+    }
+
+    private fun stopAutoConnectWaiting() {
+        if (!autoWaiting) return
+        autoWaiting = false
+        if (!userWantsConnection) wifiManager.disconnect()
+        DashKeepAliveService.stop(getApplication(), DashKeepAliveService.REASON_WAIT)
+    }
+
     fun disconnect() {
+        stopAutoConnectWaiting()
         userWantsConnection = false
         stopRecording()        // a connect→disconnect session = one saved ride
         teardown()
@@ -825,6 +934,99 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var sessionBackoffMs = 2_000L
     private val framesSent = java.util.concurrent.atomic.AtomicLong(0)
 
+    @Volatile private var onEncodedCb: ((ByteArray, Boolean) -> Unit)? = null
+    @Volatile private var lastOnlineAt = 0L
+    @Volatile private var lastOfflineAt = 0L
+
+    /**
+     * (Re)create the encoder, with the MapLibre renderer on its input surface when [useMapLibre].
+     * A fresh encoder per switch: a Surface can't move between GPU (VirtualDisplay) and CPU
+     * canvas producers. The new encoder starts with SPS/PPS + IDR, so the dash just carries on.
+     */
+    private fun buildEncoder(useMapLibre: Boolean) {
+        val cb = onEncodedCb ?: return
+        mlRenderer?.release(); mlRenderer = null
+        encoder?.release()
+        encoder = DashEncoder(cb).also { it.prepare(); it.requestSync() }
+        if (useMapLibre) encoder?.surface?.let { surf ->
+            mlRenderer = com.example.opendash.dash.video.MapLibreDashRenderer(
+                getApplication(), surf, DashEncoder.WIDTH, DashEncoder.HEIGHT,
+            ) { c, w, h ->
+                drawCallOverlay(c, w, h); drawMediaOverlay(c, w, h)
+                if (_ui.value.musicMode) drawMusicModeBadge(c, w, h)
+            }
+        }
+        lastSignature = ""   // force a full redraw on the new path
+    }
+
+    private fun hasInternet(): Boolean = runCatching {
+        val cm = getApplication<Application>().getSystemService(android.net.ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.let {
+                it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } == true
+        }
+    }.getOrDefault(true)
+
+    /**
+     * Google map picked + no internet: Google tiles can't load (and real-map tiles can't be
+     * stored), so the dash switches to MapLibre/OpenFreeMap, which works from downloaded
+     * offline areas — and back once the internet has been up for a while. 20 s hysteresis.
+     */
+    /** Set by the video watchdog for this session: MapLibre output never decoded on this dash. */
+    @Volatile private var forcePictureRenderer = false
+
+    private fun wantMapLibreNow(now: Long): Boolean {
+        if (forcePictureRenderer) return false
+        if (com.example.opendash.data.NavSettings.mapLibreDash()) return true
+        if (!com.example.opendash.data.NavSettings.googleMaps.value) return false
+        if (hasInternet()) lastOnlineAt = now else lastOfflineAt = now
+        val usingMl = mlRenderer != null
+        // On MapLibre: stay until the internet has been back for 20 s. On pictures: switch after 20 s offline.
+        return if (usingMl) now - lastOfflineAt < 20_000 else now - lastOnlineAt > 20_000
+    }
+
+    private var videoWatchdog: Job? = null
+
+    /**
+     * Connected-but-blank detection. The dash acks every decoded frame (09 06/09 04 55); if none
+     * arrive while we're sending frames, escalate automatically:
+     *   1. re-assert projection + rebuild the encoder (fresh SPS/IDR),
+     *   2. fall back to the picture (old) renderer, which uses the plainest encoder path,
+     *   3. tell the rider and count it toward the "trouble connecting" report card.
+     * Analog dash mode is not a fault (no map is shown there), so it's skipped.
+     */
+    private fun startVideoWatchdog() {
+        videoWatchdog?.cancel()
+        forcePictureRenderer = false
+        videoWatchdog = viewModelScope.launch {
+            val H = com.example.opendash.data.ConnectionHealth
+            fun streaming() = session.state.value == DashState.STREAMING
+            fun noAcks() = streaming() && session.ackCount == 0L && framesSent.get() > 0
+            fun analog() = H.current.value?.key == H.ANALOG
+            delay(12_000)
+            if (!noAcks() || analog()) return@launch
+            DebugLog.w("DashViewModel") { "Video watchdog: no frame acks after 12 s, re-asserting projection + new encoder" }
+            session.reassertProjection()
+            buildEncoder(com.example.opendash.data.NavSettings.mapLibreDash())
+            delay(10_000)
+            if (!noAcks() || analog()) return@launch
+            if (com.example.opendash.data.NavSettings.mapLibreDash()) {
+                DebugLog.w("DashViewModel") { "Video watchdog: still no acks, falling back to the picture renderer" }
+                forcePictureRenderer = true
+                buildEncoder(false)
+                delay(10_000)
+                if (!noAcks() || analog()) return@launch
+            }
+            DebugLog.e("DashViewModel", { "Video watchdog: dash never confirmed a frame" })
+            H.set(H.NO_VIDEO, "Connected, but no map on the dash",
+                "Check the dash is in digital mode. If it is, turn the bike off and on")
+            com.example.opendash.data.ConnectionReports.failed("Connected, but the dash shows no video")
+        }
+    }
+
     private fun startStream() {
         val packetizer = RtpPacketizer { rtpPkt -> session.sendRtp(rtpPkt) }
         val nalProc    = NalProcessor()
@@ -840,17 +1042,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             // frame loop's _ui writes — a plain copy() read-modify-write would drop updates.
             _ui.update { it.copy(frameCount = it.frameCount + 1) }
         }
-        mlRenderer?.release(); mlRenderer = null
-        encoder?.release()
-        encoder = DashEncoder(onEncoded).also { it.prepare(); it.requestSync() }
-        if (com.example.opendash.data.NavSettings.dashMapLibre.value) encoder?.surface?.let { surf ->
-            mlRenderer = com.example.opendash.dash.video.MapLibreDashRenderer(
-                getApplication(), surf, DashEncoder.WIDTH, DashEncoder.HEIGHT,
-            ) { c, w, h ->
-                drawCallOverlay(c, w, h); drawMediaOverlay(c, w, h)
-                if (_ui.value.musicMode) drawMusicModeBadge(c, w, h)
-            }
-        }
+        onEncodedCb = onEncoded
+        lastOnlineAt = System.currentTimeMillis(); lastOfflineAt = 0L
+        buildEncoder(com.example.opendash.data.NavSettings.mapLibreDash())
         framesSent.set(0)
 
         frameBitmap = Bitmap.createBitmap(DashEncoder.WIDTH, DashEncoder.HEIGHT, Bitmap.Config.ARGB_8888)
@@ -860,6 +1054,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
 
         session.startStreaming()
         startMediaForwarding()
+        startVideoWatchdog()
         location.location.value?.let { tiles.prefetch(it.latitude, it.longitude) }
 
         streamJob = viewModelScope.launch(Dispatchers.Default) {
@@ -869,6 +1064,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             var lastFrames = framesSent.get()
             encoder?.setBitrate(dashBitrate(fps)); mlRenderer?.setMaxFps(fps)
             var lastPrefetch = 0L
+            var lastRendererCheck = System.currentTimeMillis()
             var lastWallpaperCycle = System.currentTimeMillis()
             var failures = 0
             // The loop must NEVER die silently: the session's heartbeats keep the dash
@@ -888,6 +1084,16 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                         lastWallpaperCycle = now
                     }
 
+                    // Every 5 s: does the dash renderer need to change (Google map + internet lost/back)?
+                    if (now - lastRendererCheck > 5_000) {
+                        lastRendererCheck = now
+                        val want = wantMapLibreNow(now)
+                        if (want != (mlRenderer != null)) {
+                            DebugLog.i("DashViewModel") { if (want) "No internet: dash switches to OpenFreeMap (offline areas)" else "Internet back: dash returns to Google" }
+                            buildEncoder(want)
+                            encoder?.setBitrate(dashBitrate(fps)); mlRenderer?.setMaxFps(fps)
+                        }
+                    }
                     tick()
                     // Push the (possibly cached) frame to the encoder at a steady 4 fps.
                     val bmp = frameBitmap
@@ -966,6 +1172,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         var nextManeuverForUi: com.example.opendash.dash.nav.Maneuver? = null
         var thenForUi: com.example.opendash.dash.nav.Maneuver? = null
         var nextTurnM: Double? = null
+        var dashBanner: String? = null
         // Travel direction only, like Google Maps nav: trust the GPS bearing solely while
         // actually moving. When stationary the fused provider feeds the COMPASS into
         // loc.bearing, which would spin the map/marker as the phone is turned in hand —
@@ -1018,11 +1225,14 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 arrival.get(java.util.Calendar.HOUR_OF_DAY), arrival.get(java.util.Calendar.MINUTE)
             )
             session.updateNavInfo(DashCommands.dashGlyph(ns.nextManeuver?.type), pv, pu, tv, tu, etaHHMM)
-            // Olive banner under the video band: per-step guidance text (like the RE
-            // app's "towards Bypass Rd"), falling back to the destination between steps.
-            val guidance = ns.nextManeuver?.instruction?.takeIf { it.isNotBlank() }
-                ?: _ui.value.destinationName
-            guidance?.let { session.updateGuidanceText(it) }
+            // Olive banner under the video band: arrival time + time left. The next turn is
+            // already on the top arc (arrow + distance) and the km sits beside the dash's own
+            // finish flag, so the banner carries what's missing: when you'll arrive.
+            val leftMin = (etaSec!! / 60).toInt()
+            val left = if (leftMin >= 60) "${leftMin / 60}h ${leftMin % 60}m" else "${leftMin}m"
+            dashBanner = "Arrive %02d:%02d · %s left".format(
+                arrival.get(java.util.Calendar.HOUR_OF_DAY), arrival.get(java.util.Calendar.MINUTE), left)
+            session.updateGuidanceText(dashBanner)
             // Spoken/chime turn guidance (no-op when voice mode is OFF).
             voice.maybeAnnounce(ns.nextManeuver, ns.nextTurnM, ns.remainingM)
         } else if (loc != null && dLat != null && dLng != null) {
@@ -1059,6 +1269,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             maneuverLat = nextManeuverForUi?.location?.lat,
             maneuverLng = nextManeuverForUi?.location?.lng,
             nextTurnM = nextTurnM,
+            dashBanner = dashBanner,
             offRoute = offRoute,
         )
 
@@ -1194,6 +1405,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         if (!com.example.opendash.data.NavSettings.liveTraffic.value) return
         // Live traffic refresh is Google-only (per-ride call cost + best two-wheeler traffic).
         if (com.example.opendash.data.ApiKeys.googleMaps.isBlank()) return
+        if (com.example.opendash.data.ApiUsage.blocked(com.example.opendash.data.ApiUsage.GOOGLE_ROUTES)) return
         val dLat = destLat; val dLng = destLng
         if (loc == null || dLat == null || dLng == null || route == null) return
         if (rerouting || refreshingTraffic) return

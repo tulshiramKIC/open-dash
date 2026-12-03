@@ -75,6 +75,9 @@ class DashWifiManager(
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var reconnectJob: Job? = null
     private var wantConnected = false
+    private var pendingBssid = ""
+    /** Auto-connect: keep the request open (no timeout) until the dash's Wi-Fi appears. */
+    private var pendingWait = false
     private var pendingSsid = ""
     private var pendingPassword = ""
     private var pendingPrefix = false
@@ -96,7 +99,10 @@ class DashWifiManager(
      *   matching network (e.g. every `RE_*` dash) — this is what makes OpenDash work on
      *   any rider's Tripper without hardcoding their SSID. When false, exact-match.
      */
-    fun connect(ssid: String, password: String = "", prefixMatch: Boolean = false) {
+    fun connect(ssid: String, password: String = "", prefixMatch: Boolean = false,
+                bssid: String = "", waitIndefinitely: Boolean = false) {
+        pendingBssid     = bssid
+        pendingWait      = waitIndefinitely
         wantConnected    = true
         pendingSsid      = ssid
         pendingPassword  = password
@@ -153,6 +159,9 @@ class DashWifiManager(
         if (pendingPrefix) specBuilder.setSsidPattern(PatternMatcher(pendingSsid, PatternMatcher.PATTERN_PREFIX))
         else specBuilder.setSsid(pendingSsid)
         if (pendingPassword.isNotBlank()) specBuilder.setWpa2Passphrase(pendingPassword)
+        // Companion-paired dash: exact SSID + BSSID lets Android approve without a prompt.
+        if (!pendingPrefix && pendingBssid.isNotBlank())
+            runCatching { specBuilder.setBssid(android.net.MacAddress.fromString(pendingBssid)) }
 
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -242,7 +251,8 @@ class DashWifiManager(
 
         networkCallback = cb
         try {
-            cm.requestNetwork(request, cb, Handler(Looper.getMainLooper()), CONNECT_TIMEOUT)
+            if (pendingWait) cm.requestNetwork(request, cb, Handler(Looper.getMainLooper()))
+            else cm.requestNetwork(request, cb, Handler(Looper.getMainLooper()), CONNECT_TIMEOUT)
             startAndroid11SsidPolling()
         } catch (e: Exception) {
             DebugLog.e(TAG, { "requestNetwork threw: ${e.message}" }, e)

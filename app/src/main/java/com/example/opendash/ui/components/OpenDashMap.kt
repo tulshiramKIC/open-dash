@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +29,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.plugins.annotation.LineManager
+import com.example.opendash.ui.theme.RouteColors
 import org.maplibre.android.plugins.annotation.LineOptions
 import org.maplibre.android.plugins.annotation.SymbolManager
 import org.maplibre.android.plugins.annotation.SymbolOptions
@@ -318,7 +320,29 @@ fun OpenDashMap(
         else -> remember(clockTick, riderLat == null) { com.example.opendash.data.NavSettings.isNight(riderLat, riderLng) }
     }
     val googleOn by com.example.opendash.data.NavSettings.googleMaps.collectAsState()
-    LaunchedEffect(map, satellite, online, dark, googleOn) {
+    val tilesVersion by com.example.opendash.data.GoogleTiles.version.collectAsState()
+    val keyUser by com.example.opendash.data.ApiKeys.user.collectAsState()
+    val imagesBlocked by com.example.opendash.data.GoogleTiles.imagesBlocked.collectAsState()
+    val stopAtFree by com.example.opendash.data.ApiUsage.stopAtFree.collectAsState()
+    val usageNow by com.example.opendash.data.ApiUsage.counts.collectAsState()
+    val tilesBlocked = remember(stopAtFree, usageNow) { com.example.opendash.data.ApiUsage.blocked(com.example.opendash.data.ApiUsage.GOOGLE_TILES) }
+    // Live traffic (Settings → Maps → Google): Google's traffic colours on every road, not just
+    // the route line. Re-fetched every 5 min while shown (traffic tiles go stale).
+    val trafficOn by com.example.opendash.data.NavSettings.liveTraffic.collectAsState()
+    val traffic = trafficOn   // road traffic needs no key (Google's own traffic layer)
+    var trafficBucket by remember { mutableStateOf(0L) }
+    LaunchedEffect(traffic) {
+        while (traffic) { trafficBucket = System.currentTimeMillis() / 300_000L; kotlinx.coroutines.delay(60_000) }
+    }
+    // With the user's Google key: official Map Tiles API. Null while its session is created
+    // (OpenFreeMap meanwhile; the version bump re-runs this effect).
+    val officialTpl = remember(tilesVersion, keyUser, imagesBlocked, tilesBlocked, satellite, dark, traffic, trafficBucket) {
+        if (com.example.opendash.data.GoogleTiles.enabled)
+            com.example.opendash.data.GoogleTiles.template(satellite, dark, traffic)?.let { if (traffic) "$it&t=$trafficBucket" else it }
+        else null
+    }
+    var showGoogleCredit by remember { mutableStateOf(false) }
+    LaunchedEffect(map, satellite, online, dark, googleOn, officialTpl, imagesBlocked, if (traffic) trafficBucket else -1L) {
         val m = map ?: return@LaunchedEffect
         styleReady = false
         runCatching { lineMgr?.onDestroy() }
@@ -328,9 +352,15 @@ fun OpenDashMap(
         val gen = ++styleGen
         // OpenFreeMap vector tiles stop at z14; past ~z17 MapLibre only stretches simplified
         // road shapes, so roads drift off the (exact) route line. Satellite has real z19.
-        val google = online && googleOn   // Google map / hybrid satellite, if enabled in Settings
+        val official = com.example.opendash.data.GoogleTiles.enabled
+        // Google map (free images); official tiles only as the fallback when images are blocked;
+        // blocked with no key → OpenFreeMap.
+        val google = online && googleOn && (if (official) officialTpl != null else !imagesBlocked)
         m.setMaxZoomPreference(if (satellite || google) 19.0 else 17.0)
-        val googleJson = when {
+        val googleJson = if (officialTpl != null) GOOGLE_STYLE_JSON
+            .replace("https://mt1.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}", officialTpl)
+            .let { if (dark && !satellite) it.replace("\"background-color\":\"#E5E3DF\"", "\"background-color\":\"#242f3e\"") else it }
+        else when {
             satellite -> GOOGLE_STYLE_JSON.replace("lyrs=m", "lyrs=y")
             // Night: Google has no dark tiles, so invert brightness and rotate hue 180°
             // (roads go dark-grey, water/parks keep their tint) — Google-night-like look.
@@ -339,7 +369,20 @@ fun OpenDashMap(
                 .replace("&z={z}", "&z={z}&apistyle=" + com.example.opendash.data.NavSettings.GOOGLE_NIGHT_APISTYLE)
             else -> GOOGLE_STYLE_JSON
         }
-        val builder = if (google) Style.Builder().fromJson(googleJson) else Style.Builder().fromUri(STYLE_URL)
+        val googleJsonT = if (traffic && officialTpl == null)   // map images: Google's own traffic layer
+            googleJson.replace("lyrs=m&", "lyrs=m,traffic&").replace("lyrs=y&", "lyrs=y,traffic&")
+                .replace("&x={x}", "&t=$trafficBucket&x={x}")
+            else googleJson
+        showGoogleCredit = google && officialTpl != null
+        com.example.opendash.util.DebugLog.i("MapSource") {
+            "App map: " + when {
+                google && officialTpl != null -> "Google official tiles (your key)"
+                google -> "Google without a key (unofficial)"
+                else -> "OpenFreeMap"
+            } + " | setting=${if (googleOn) "Google" else "OpenFreeMap"} online=$online key=$official " +
+                "session=${officialTpl != null} satellite=$satellite night=$dark"
+        }
+        val builder = if (google) Style.Builder().fromJson(googleJsonT) else Style.Builder().fromUri(STYLE_URL)
         m.setStyle(builder) { style ->
             // A superseded setStyle can still call back; building managers for it left an
             // orphan rider marker frozen where navigation started.
@@ -420,10 +463,7 @@ fun OpenDashMap(
                                 .withLineColor("#E5341F").withLineWidth(5.5f)
                         )
                         // Remaining standard route: blue
-                        lm.create(
-                            LineOptions().withLatLngs(routePoints.subList(riderIdx, trailStartIdx + 1).map { LatLng(it.lat, it.lng) })
-                                .withLineColor("#4285F4").withLineWidth(5.5f)
-                        )
+                        routeLine(lm, routePoints.subList(riderIdx, trailStartIdx + 1).map { LatLng(it.lat, it.lng) }, RouteColors.ACTIVE, 5.5f)
                     } else {
                         // Rider is already on the trail
                         // Travelled portion (standard route + travelled custom trail): grey
@@ -446,24 +486,22 @@ fun OpenDashMap(
                             .withLineColor("#E5341F").withLineWidth(5.5f)
                     )
                     if (trailStartIdx > 0) {
-                        lm.create(
-                            LineOptions().withLatLngs(routePoints.subList(0, trailStartIdx + 1).map { LatLng(it.lat, it.lng) })
-                                .withLineColor("#4285F4").withLineWidth(5.5f)
-                        )
+                        routeLine(lm, routePoints.subList(0, trailStartIdx + 1).map { LatLng(it.lat, it.lng) }, RouteColors.ACTIVE, 5.5f)
                     }
                 }
             }
-        } else if (allRoutes.isNotEmpty()) {
+        } else if (allRoutes.isNotEmpty() && !showTravelledGrey) {
+            // Route preview only. While navigating (showTravelledGrey) we fall through to the
+            // single-route branch and draw [routePoints] = the ACTIVE route, exactly what the dash
+            // draws — the options list can be stale after a reroute/traffic refresh, which left the
+            // phone map with no route line at all.
             // Multi-route selection mode: grey alternates, colored selected, duration bubbles.
             allRoutes.forEachIndexed { i, geo ->
                 if (i != selectedRouteIndex && geo.size >= 2) {
-                    lm.create(
-                        LineOptions().withLatLngs(geo.map { LatLng(it.lat, it.lng) })
-                            .withLineColor("#9AA0A6").withLineWidth(4.0f)
-                    )
+                    routeLine(lm, geo.map { LatLng(it.lat, it.lng) }, RouteColors.ALTERNATE, 4.0f)
                 }
             }
-            allRoutes.getOrNull(selectedRouteIndex)?.let { sel ->
+            (allRoutes.getOrNull(selectedRouteIndex) ?: routePoints.takeIf { it.size >= 2 })?.let { sel ->
                 // Active navigation: flatten the ridden part to grey — congestion only
                 // matters for road still ahead. Ahead keeps its traffic coloring.
                 val splitIdx = if (showTravelledGrey && riderLat != null && riderLng != null && sel.size >= 2) {
@@ -516,10 +554,7 @@ fun OpenDashMap(
             // Single-route mode (dash view): alternates + selected + traffic coloring.
             alternateRoutes.forEach { alt ->
                 if (alt.size >= 2) {
-                    lm.create(
-                        LineOptions().withLatLngs(alt.map { LatLng(it.lat, it.lng) })
-                            .withLineColor("#9AA0A6").withLineWidth(4.0f)
-                    )
+                    routeLine(lm, alt.map { LatLng(it.lat, it.lng) }, RouteColors.ALTERNATE, 4.0f)
                 }
             }
             if (routePoints.size >= 2) {
@@ -757,7 +792,16 @@ fun OpenDashMap(
         runCatching { m.animateCamera(CameraUpdateFactory.newCameraPosition(position), 500) }
     }
 
-    AndroidView(factory = { mapView }, modifier = modifier)
+    androidx.compose.foundation.layout.Box(modifier) {
+        AndroidView(factory = { mapView }, modifier = androidx.compose.ui.Modifier.matchParentSize())
+        // Map Tiles API terms: credit Google on the map.
+        if (showGoogleCredit) androidx.compose.material3.Text("Google Maps",
+            color = if (dark || satellite) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color(0xFF5F6368),
+            fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+            modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomStart)
+                .padding(start = androidx.compose.ui.unit.Dp(10f), bottom = androidx.compose.ui.unit.Dp(6f)))
+    }
 }
 
 /**
@@ -865,14 +909,24 @@ private fun disable3dBuildings(style: Style) {
 private fun congestionColor(level: Int): String = when (level) {
     1 -> "#F4A000"
     2 -> "#E5341F"
-    else -> "#4285F4"
+    else -> RouteColors.ACTIVE
 }
 
 /** Draw a route line, colored by [congestion] runs when present, else solid blue. */
+/** Google-style route line: [RouteColors.STROKE] outline under the [fill] colour. */
+private fun routeLine(lm: LineManager, pts: List<LatLng>, fill: String, width: Float) {
+    if (pts.size < 2) return
+    lm.create(LineOptions().withLatLngs(pts).withLineColor(RouteColors.STROKE).withLineWidth(width + 3f))
+    lm.create(LineOptions().withLatLngs(pts).withLineColor(fill).withLineWidth(width))
+}
+
 private fun drawColoredRoute(lm: LineManager, points: List<GeoPoint>, congestion: List<Int>) {
     if (points.size < 2) return
     val hasTraffic = congestion.size == points.size - 1 && congestion.any { it > 0 }
     if (hasTraffic) {
+        // One outline under the whole route, then the traffic-coloured runs on top.
+        lm.create(LineOptions().withLatLngs(points.map { LatLng(it.lat, it.lng) })
+            .withLineColor(RouteColors.STROKE).withLineWidth(9.0f))
         var start = 0
         while (start < congestion.size) {
             var end = start + 1
@@ -882,7 +936,7 @@ private fun drawColoredRoute(lm: LineManager, points: List<GeoPoint>, congestion
             start = end
         }
     } else {
-        lm.create(LineOptions().withLatLngs(points.map { LatLng(it.lat, it.lng) }).withLineColor("#4285F4").withLineWidth(5.5f))
+        routeLine(lm, points.map { LatLng(it.lat, it.lng) }, RouteColors.ACTIVE, 5.5f)
     }
 }
 
@@ -926,7 +980,7 @@ private fun durationBubbleBitmap(context: android.content.Context, text: String,
         c.drawPath(shape, paint)
         paint.style = Paint.Style.FILL
     }
-    paint.color = if (selected) android.graphics.Color.rgb(66, 133, 244) else android.graphics.Color.WHITE
+    paint.color = if (selected) android.graphics.Color.parseColor(RouteColors.ACTIVE) else android.graphics.Color.WHITE
     c.drawPath(shape, paint)
     paint.color = if (selected) android.graphics.Color.WHITE else android.graphics.Color.rgb(17, 17, 20)
     val fm = paint.fontMetrics

@@ -61,3 +61,10 @@ val Alert: Color @Composable get() = scheme.error
 val Danger: Color @Composable get() = scheme.error
 val Warn: Color @Composable get() = scheme.tertiary
 val Ok: Color @Composable get() = UrgOk
+
+/** Google Maps route colours, shared by the phone map and the dash renderers. */
+object RouteColors {
+    const val ACTIVE = "#440DFA"     // selected / active route
+    const val ALTERNATE = "#B4C1F8"  // other route options
+    const val STROKE = "#7077F9"     // outline around both
+}

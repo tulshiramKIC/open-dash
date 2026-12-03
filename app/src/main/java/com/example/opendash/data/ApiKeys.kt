@@ -64,6 +64,7 @@ object ApiKeys {
             ?.putString(K_MAPBOX, trimmed.mapbox)
             ?.putString(K_SUPABASE_URL, trimmed.supabaseUrl)
             ?.putString(K_SUPABASE_ANON, trimmed.supabaseAnon)
+            ?.remove("mappls")
             ?.apply()
         _user.value = trimmed
     }

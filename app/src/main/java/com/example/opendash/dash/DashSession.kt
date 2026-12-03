@@ -61,6 +61,8 @@ class DashSession(private val scope: CoroutineScope) {
 
     // Link health (dash-nav parity): RX watchdog + frame-ack counter for adaptive fps.
     @Volatile private var keyReceived = false
+    /** type:sub of every TLV the dash sent this session (firmware fingerprint). */
+    private val seenTlvs = java.util.Collections.synchronizedSortedSet(java.util.TreeSet<String>())
     @Volatile private var lastRxMs = 0L
     @Volatile private var firstAckMs = 0L
     private val acks = java.util.concurrent.atomic.AtomicLong(0)
@@ -153,6 +155,11 @@ class DashSession(private val scope: CoroutineScope) {
 
     fun sendRtp(packet: ByteArray) { socket?.sendRtp(packet) }
 
+    /** Re-assert map projection (same as the compass button / digital-mode switch). */
+    fun reassertProjection() {
+        scope.launch(Dispatchers.IO) { runCatching { socket?.send(DashCommands.projectionFrame()) } }
+    }
+
     /** Swap the route-card title — the text in the dash's olive banner under the video —
      *  without resetting nav state. Used for per-step guidance ("towards Bypass Rd"),
      *  matching the RE app's behavior. The 1 Hz keepalive would pick the new title up
@@ -180,6 +187,7 @@ class DashSession(private val scope: CoroutineScope) {
         // Cancel the session coroutine FIRST so it can't race past auth and flip state to
         // READY after we tear down (which would re-trigger streaming on a dead socket).
         sessionJob?.cancel(); sessionJob = null
+        com.example.opendash.data.ConnectionHealth.clearAll()
         rxJob?.cancel(); projHbJob?.cancel(); routeCardJob?.cancel(); heartbeatJob?.cancel()
         navInfoJob?.cancel(); mediaInfoJob?.cancel()
         navActive = false
@@ -210,6 +218,8 @@ class DashSession(private val scope: CoroutineScope) {
             authConfirmed = false
             authRetries = 0
             keyReceived = false
+            seenTlvs.clear()
+            com.example.opendash.data.DashFirmware.reportedThisSession = false
             lastRxMs = 0L; firstAckMs = 0L; acks.set(0)
             mediaSentKey = null; mediaSentAt = 0L
 
@@ -246,6 +256,21 @@ class DashSession(private val scope: CoroutineScope) {
             enterNavMode(sock)
             _state.value = DashState.READY
             DebugLog.i(TAG) { "READY ✓" }
+            // Ask the cluster for its firmware version (same request the RE app sends on connect).
+            scope.launch(Dispatchers.IO) {
+                repeat(3) {
+                    if (com.example.opendash.data.DashFirmware.reportedThisSession) return@launch
+                    runCatching { sock.send(DashCommands.swVersionRequest()) }
+                    delay(2_000)
+                }
+            }
+            // Firmware fingerprint: RSA size + message types seen in the first 15 s.
+            scope.launch {
+                delay(15_000)
+                if (_state.value != DashState.READY && _state.value != DashState.STREAMING) return@launch
+                val types = synchronized(seenTlvs) { seenTlvs.joinToString(",") }
+                com.example.opendash.data.DashFirmware.record("RSA-${auth?.keyBits ?: 0} [$types]")
+            }
 
         } catch (e: Exception) {
             DebugLog.e(TAG, { "Session error" }, e)
@@ -305,6 +330,7 @@ class DashSession(private val scope: CoroutineScope) {
         }
         if (!onlyAcks) DebugLog.i(TAG) { "RX RAW (${pkt.size}B): ${pkt.toHexFull()}" }
         for (tlv in tlvs) {
+            if (tlv.type != 0x09 || tlv.sub != 0x00) seenTlvs.add("%02X%02X".format(tlv.type, tlv.sub))
             // ── Auth (07 xx) ──
             if (tlv.type == 0x07) {
                 when (val ev = auth?.ingest(tlv)) {
@@ -341,6 +367,20 @@ class DashSession(private val scope: CoroutineScope) {
                 acks.incrementAndGet()
                 continue
             }
+            // ── 09 07: dash display mode. 55 = analog (no map shown), AA = digital. The RE app
+            //    pauses guidance in analog and re-enters navigation on digital (yfm.O / m9). ──
+            if (tlv.type == 0x09 && tlv.sub == 0x07 && tlv.value.isNotEmpty()) {
+                val analog = (tlv.value[0].toInt() and 0xFF) == 0x55
+                DebugLog.i(TAG) { "DASH MODE 09 07 → ${if (analog) "ANALOG (map hidden)" else "DIGITAL"}" }
+                if (analog) {
+                    com.example.opendash.data.ConnectionHealth.set(com.example.opendash.data.ConnectionHealth.ANALOG,
+                        "Dash is in analog mode", "Switch the dash to digital mode to see the map")
+                } else {
+                    com.example.opendash.data.ConnectionHealth.clear(com.example.opendash.data.ConnectionHealth.ANALOG)
+                    sock.send(DashCommands.projectionFrame())   // bring the map straight back
+                }
+                continue
+            }
             // ── 09 00: button / joystick event → echo ack + notify UI ──
             if (tlv.type == 0x09 && tlv.sub == 0x00 && tlv.value.isNotEmpty()) {
                 val btn = tlv.value.last()  // 0900 0001 <code>
@@ -364,6 +404,35 @@ class DashSession(private val scope: CoroutineScope) {
                 DebugLog.i(TAG) { "DASH TELEMETRY 0F sub=0x%02X enc(%dB)=%s  dec=%s".format(
                     tlv.sub, tlv.value.size, tlv.value.toHexFull(),
                     plain?.toHexFull() ?: "<key=${key != null}; decrypt failed>") }
+                // 0F 0A = firmware ("FOTA") version, sent unasked after auth. RE app (yfm.o0):
+                // UTF-8 text, drop the first 4 chars, split into pairs, join with "." → e.g. 11.63.
+                if (tlv.sub == 0x0A && plain != null) {
+                    val txt = String(plain, Charsets.UTF_8).trim { it <= ' ' || it == '\u0000' }
+                    val ver = txt.drop(4).chunked(2).joinToString(".")
+                    DebugLog.i(TAG) { "FIRMWARE 0F 0A text='$txt' → $ver" }
+                    if (ver.isNotBlank()) com.example.opendash.data.DashFirmware.reported(ver)
+                }
+                continue
+            }
+            // ── 0B 02: software-version answer (see DashCommands.swVersionRequest) ──
+            if (tlv.type == 0x0B && tlv.sub == 0x02) {
+                val v = tlv.value
+                DebugLog.i(TAG) { "SW VERSION 0B 02 (${v.size}B): ${v.toHexFull()}" }
+                if (v.isNotEmpty() && (v[0].toInt() and 0xFF) == 0xAA) {
+                    fun d(i: Int) = v.getOrNull(i)?.toInt()?.minus('0'.code)?.takeIf { it in 0..9 }
+                    val parts = (0 until (v.size - 2) / 8).map { k ->
+                        val o = 2 + 8 * k
+                        val raw = String(v.copyOfRange(o, o + 8), Charsets.ISO_8859_1).filter { it in ' '..'~' }
+                        val maj = d(o + 3)?.let { a -> d(o + 4)?.let { b -> a * 10 + b } }
+                        val min = d(o + 6)?.let { a -> d(o + 7)?.let { b -> a * 10 + b } }
+                        Triple(raw, maj, min)
+                    }
+                    parts.forEachIndexed { k, (raw, maj, min) -> DebugLog.i(TAG) { "  partition $k: '$raw' → $maj.$min" } }
+                    parts.getOrNull(1)?.let { (_, maj, min) ->
+                        if (maj != null && min != null)
+                            com.example.opendash.data.DashFirmware.reported("%d.%02d".format(maj, min))
+                    }
+                } else DebugLog.w(TAG) { "SW version request refused/pending" }
                 continue
             }
             // ── 0C xx: dash → app telemetry (trip/odo/fuel/temp — P1b) ──

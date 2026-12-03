@@ -40,11 +40,21 @@ class DashConfig private constructor(context: Context) {
         get() = prefs.getString(KEY_PASSWORD, DEFAULT_PASSWORD) ?: DEFAULT_PASSWORD
         set(v) = prefs.edit().putString(KEY_PASSWORD, v).apply()
 
+    /** Dash access-point MAC from companion pairing; with it Android skips the Wi-Fi prompt. */
+    var bssid: String
+        get() = prefs.getString("bssid", "") ?: ""
+        set(v) = prefs.edit().putString("bssid", v).apply()
+
+    /** Connect by itself when the paired dash's Wi-Fi appears (bike switched on). */
+    var autoConnect: Boolean
+        get() = prefs.getBoolean("auto_connect", true)
+        set(v) = prefs.edit().putBoolean("auto_connect", v).apply()
+
     /** True until a specific dash has been identified — connect by prefix discovery. */
     val needsDiscovery: Boolean get() = ssid.isBlank()
 
     /** Forget the learned dash so the next connect re-runs prefix discovery. */
-    fun forgetDash() { ssid = "" }
+    fun forgetDash() { ssid = ""; bssid = "" }
 
     private fun encryptedPrefsOrFallback(): SharedPreferences {
         return runCatching {

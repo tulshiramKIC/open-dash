@@ -33,6 +33,9 @@ class DashAuth(private val ssid: String) {
 
     var sessionKey: ByteArray? = null
         private set
+    /** RSA key size the dash offered (fingerprint input). */
+    var keyBits = 0
+        private set
 
     fun ingest(tlv: Tlv): AuthEvent {
         if (tlv.type != 0x07) return AuthEvent.None
@@ -62,6 +65,7 @@ class DashAuth(private val ssid: String) {
     private fun buildKeyPacket(modulus: BigInteger, exponent: BigInteger): ByteArray {
         val aes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         sessionKey = aes
+        keyBits = modulus.bitLength()
 
         val payload = ssid.toByteArray(Charsets.UTF_8) + aes
         val pubKey = KeyFactory.getInstance("RSA")

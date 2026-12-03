@@ -100,37 +100,21 @@ fun HomeScreen(
             .padding(horizontal = 16.dp)
             .padding(top = 8.dp, bottom = 190.dp),
     ) {
+        val garageOn by com.example.opendash.data.NavSettings.garageEnabled.collectAsState()
+        val expensesOn by com.example.opendash.data.NavSettings.expensesEnabled.collectAsState()
         HeroCard(
             title = activeVehicle.title,
             profileIcon = activeVehicle.profileIcon,
             conn = conn,
-            odometerKm = garage.odometerKm,
+            odometerKm = if (garageOn) garage.odometerKm else 0,   // 0 hides the odometer capsule
             pulseAlpha = pulseAlpha,
             onConnect = {
                 onNavigate("dash")   // Dash view auto-connects; it opens Wi-Fi settings only if Wi-Fi is off
             },
         )
 
-        // ── Live bar: navigating or recording ──
-        val activeDest = if (routeState.navigating) routeState.destination?.name else null
-        if (!activeDest.isNullOrBlank()) {
-            Spacer(Modifier.height(12.dp))
-            val dist = dashUi.remainingKm?.let { if (it >= 10) "%.0f km".format(it) else "%.1f km".format(it) }
-                ?: routeState.distanceText
-            val eta = dashUi.etaMinutes?.let {
-                val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, it) }
-                "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
-            } ?: routeState.etaText
-            LiveBar(
-                icon = OpenDashIcons.Navi,
-                title = "Navigating to $activeDest",
-                sub = listOfNotNull(dist, eta?.let { "arrive $it" }).joinToString(" · ")
-                    .ifBlank { "Route on the dash" },
-                action = "Stop",
-                onAction = onStopNavigation,
-                onClick = { onNavigate("dash") },
-            )
-        } else if (routeState.isRecordingRoute) {
+        // ── Live bar: recording (navigation lives in the floating NavMiniBar above the dock) ──
+        if (routeState.isRecordingRoute) {
             Spacer(Modifier.height(12.dp))
             val km = remember(routeState.recordedPoints.size) { trackKm(routeState.recordedPoints) }
             LiveBar(
@@ -146,7 +130,7 @@ fun HomeScreen(
 
         // ── Due soon: two compact tiles ──
         val dueSoon = garage.maint.sortedBy { it.remainingKm }.take(2)
-        if (dueSoon.isNotEmpty()) {
+        if (garageOn && dueSoon.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 dueSoon.forEach { DueTile(it, Modifier.weight(1f)) { onNavigate("garage") } }
@@ -164,8 +148,8 @@ fun HomeScreen(
             val recording = routeState.isRecordingRoute
             QuickAction(OpenDashIcons.Record, if (recording) "Recording" else "Record", Modifier.weight(1f),
                 active = recording, liveDot = recording) { onNavigate(if (recording) "route" else "record") }
-            QuickAction(OpenDashIcons.Fuel, "Log fuel", Modifier.weight(1f)) { onNavigate("expenses") }
-            QuickAction(OpenDashIcons.DriveChain, "Lube chain", Modifier.weight(1f)) {
+            if (expensesOn) QuickAction(OpenDashIcons.Fuel, "Log fuel", Modifier.weight(1f)) { onNavigate("expenses") }
+            if (garageOn) QuickAction(OpenDashIcons.DriveChain, "Lube chain", Modifier.weight(1f)) {
                 if (chainRow != null) {
                     garageViewModel.markServiceDone(chainRow.item, garage.odometerKm)
                     Toast.makeText(

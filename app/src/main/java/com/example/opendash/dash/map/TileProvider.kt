@@ -60,7 +60,11 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
     /** Set by the frame loop: draw Google's night tiles (Settings → Map look). */
     @Volatile var night = false
     private val oDir = File(context.cacheDir, "tiles_osm").apply { mkdirs() }
-    private fun google() = com.example.opendash.data.NavSettings.googleMaps.value
+    /** Free Google map images, unless Google is refusing them and there's no key fallback (→ OSM). */
+    private fun google() = com.example.opendash.data.NavSettings.googleMaps.value &&
+        !(com.example.opendash.data.GoogleTiles.imagesBlocked.value && !com.example.opendash.data.GoogleTiles.enabled)
+    /** Official Map Tiles API (user's key): memory-only, never stored or pre-fetched (Google's terms). */
+    private fun official() = com.example.opendash.data.NavSettings.googleMaps.value && com.example.opendash.data.GoogleTiles.enabled
     private val diskDir get() = if (!google()) oDir else if (night) nDir else gDir
     private val memory = LruCache<String, Bitmap>(120)
     private val inflight = ConcurrentHashMap.newKeySet<String>()
@@ -72,7 +76,8 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
         if (y < 0 || y >= max) return null
         val xw = ((x % max) + max) % max
         val key = "$z/$xw/$y"
-        val mk = (if (!google()) "o/" else if (night) "n/" else "g/") + key   // per source
+        val off = official()
+        val mk = (if (!google()) "o/" else if (off) (if (night) "N/" else "G/") else if (night) "n/" else "g/") + key   // per source
 
         memory.get(mk)?.let { return it }
 
@@ -80,7 +85,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
             scope.launch(Dispatchers.IO) {
                 try {
                     // Standard map tiles (Google-Maps-like look). No per-tile filter — also the cheapest path.
-                    val raw = loadDisk(key) ?: fetch(z, xw, y, key)
+                    val raw = if (off) fetchOfficial(z, xw, y) else loadDisk(key) ?: fetch(z, xw, y, key)
                     if (raw != null) memory.put(mk, raw)
                 } finally {
                     inflight.remove(key)
@@ -92,7 +97,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
     /** Prefetch tiles around a point (and optionally a straight corridor) into disk. */
     fun prefetch(lat: Double, lng: Double, fromLat: Double? = null, fromLng: Double? = null) {
-        if (!google()) return   // OSM policy: no bulk downloads
+        if (!google() || official()) return   // OSM policy / Google terms: no bulk downloads
         scope.launch(Dispatchers.IO) {
             var count = 0
             // 11..20 so the rider's vicinity has tiles at every zoom level offline
@@ -115,7 +120,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
     /** Prefetch tiles along the actual route polyline so offline riding has coverage. */
     fun prefetchRoute(route: List<GeoPoint>) {
-        if (!google()) return   // OSM policy: no bulk downloads
+        if (!google() || official()) return   // OSM policy / Google terms: no bulk downloads
         if (route.size < 2) return
         scope.launch(Dispatchers.IO) {
             var count = 0
@@ -169,6 +174,22 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
 
     private fun fetch(z: Int, x: Int, y: Int, key: String): Bitmap? = fetchKey(z, x, y, key)
 
+    private fun fetchOfficial(z: Int, x: Int, y: Int): Bitmap? {
+        val u = com.example.opendash.data.GoogleTiles.tileUrl(z, x, y, night) ?: return null   // session still being created
+        return try {
+            val url = URL(u)
+            val conn = (internetNetwork()?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+            conn.connectTimeout = 8_000; conn.readTimeout = 8_000
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            com.example.opendash.data.ApiUsage.add(com.example.opendash.data.ApiUsage.GOOGLE_TILES)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            DebugLog.w(TAG) { "Official tile $z/$x/$y failed: ${e.message}" }
+            null
+        }
+    }
+
     private fun fetchKey(z: Int, x: Int, y: Int, key: String): Bitmap? {
         val max = 1 shl z
         if (y < 0 || y >= max) return null
@@ -187,6 +208,7 @@ class TileProvider(context: Context, private val scope: CoroutineScope) {
             conn.setRequestProperty("User-Agent", if (google()) USER_AGENT else OSM_USER_AGENT)
             conn.connectTimeout = 8_000
             conn.readTimeout = 8_000
+            if (google()) com.example.opendash.data.GoogleTiles.reportImage(conn.responseCode)
             val bytes = conn.inputStream.use { it.readBytes() }
             conn.disconnect()
             diskFile(key).writeBytes(bytes)

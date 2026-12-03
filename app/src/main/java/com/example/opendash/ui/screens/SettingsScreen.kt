@@ -1,5 +1,6 @@
 package com.example.opendash.ui.screens
 
+import kotlinx.coroutines.launch
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
@@ -30,6 +31,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +78,7 @@ import com.example.opendash.viewmodel.DashViewModel
  * Anything with more than one field (API keys, currency) opens a sheet.
  */
 
-private enum class MorePage(val title: String) { ROOT("Settings"), HELP("Help"), TERMS("Terms & Conditions"), PRIVACY("Privacy"), LICENSE("License") }
+private enum class MorePage(val title: String) { ROOT("Settings"), HELP("Help"), TERMS("Terms & Conditions"), PRIVACY("Privacy"), LICENSE("License"), USAGE("Usage"), USAGE_MAPBOX("Usage"), LOGS("Logs") }
 
 @Composable
 fun SettingsScreen(
@@ -85,12 +87,14 @@ fun SettingsScreen(
     dashViewModel: DashViewModel,
     onBack: () -> Unit,
     onOpenOfflineMaps: () -> Unit = {},
+    onSubPage: (Boolean) -> Unit = {},
 ) {
     val dashUi by dashViewModel.ui.collectAsState()
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var slideshowInterval by remember { mutableStateOf(dashViewModel.getWallpaperSlideshowInterval()) }
+    // "Switch automatically" is hidden for now: make sure a slideshow set earlier is off too.
+    LaunchedEffect(Unit) { if (dashViewModel.getWallpaperSlideshowInterval() != 0) dashViewModel.setWallpaperSlideshowInterval(0) }
     fun callPermissionGranted(): Boolean = ContextCompat.checkSelfPermission(
         ctx, android.Manifest.permission.ANSWER_PHONE_CALLS,
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -100,15 +104,14 @@ fun SettingsScreen(
     val roadNameOnDash by com.example.opendash.data.NavSettings.roadNameOnDash.collectAsState()
     val googleMaps by com.example.opendash.data.NavSettings.googleMaps.collectAsState()
     val mapMode by com.example.opendash.data.NavSettings.mapMode.collectAsState()
-    val dashMapLibre by com.example.opendash.data.NavSettings.dashMapLibre.collectAsState()
     var showGoogleInfo by remember { mutableStateOf(false) }
     if (showGoogleInfo) OSheet({ showGoogleInfo = false }) {
-        OSheetHead("Google map images", "What this is and its limits", { showGoogleInfo = false })
+        OSheetHead("Google maps", "What this is and its limits", { showGoogleInfo = false })
         Spacer(Modifier.height(12.dp))
         listOf(
-            "What it is" to "OpenDash shows Google Maps' own map pictures (tiles), downloaded directly from Google's tile server. No Google Maps app runs and no API key is used.",
-            "Unofficial" to "This is not Google's official API and goes against Google's terms. Google can block it at any time, and the map would then stop loading.",
-            "No offline areas" to "Google pictures can't be downloaded in advance. With no signal the app maps switch to OpenFreeMap; the dash uses whatever was cached.",
+            "Map images" to "OpenDash shows Google's map pictures straight from its tile server: free, no key. It isn't Google's official API and goes against its terms, so Google could block it at any time.",
+            "Backup" to "If Google blocks the map images, the app switches by itself: to Google's official Map Tiles API when you've added a key (billed to your Google account after its free monthly amount), otherwise to OpenFreeMap. It tries the free images again every 30 min.",
+            "No offline areas" to "Google maps can't be downloaded in advance. With no signal the app maps switch to OpenFreeMap; offline areas always use OpenFreeMap.",
             "When off" to "App maps use OpenFreeMap (upright names, offline areas). The dash uses OpenStreetMap tiles.",
         ).forEach { (t, d) ->
             Text(t, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
@@ -172,9 +175,14 @@ fun SettingsScreen(
     var keySheet by remember { mutableStateOf<String?>(null) }
     var showCurrency by remember { mutableStateOf(false) }
     BackHandler(enabled = page != MorePage.ROOT) { page = MorePage.ROOT }
-    if (page != MorePage.ROOT) {
-        MoreInformationPage(page = page, onBack = { page = MorePage.ROOT })
-        return
+    LaunchedEffect(page) { onSubPage(page != MorePage.ROOT) }
+    DisposableEffect(Unit) { onDispose { onSubPage(false) } }
+    when (page) {
+        MorePage.ROOT -> {}
+        MorePage.USAGE -> { UsagePage("Google") { page = MorePage.ROOT }; return }
+        MorePage.USAGE_MAPBOX -> { UsagePage("Mapbox") { page = MorePage.ROOT }; return }
+        MorePage.LOGS -> { LogsPage { page = MorePage.ROOT }; return }
+        else -> { MoreInformationPage(page = page, onBack = { page = MorePage.ROOT }); return }
     }
 
     Column(
@@ -194,7 +202,14 @@ fun SettingsScreen(
 
         // ── On the dash ──
         Section("On the dash")
+        var showSetup by remember { mutableStateOf(false) }
+        if (showSetup) BikeSetupSheet(dashViewModel) { showSetup = false }
         Card {
+            val setupDone = remember(showSetup) { BikeSetup.doneCount(ctx, dashViewModel) }
+            Row1(OpenDashIcons.CheckCircle, "Bike setup",
+                if (setupDone == BikeSetup.TOTAL) "All set" else "$setupDone of ${BikeSetup.TOTAL} done. Tap to finish",
+                onClick = { showSetup = true }) { Chevron() }
+            Divider()
             Row1(OpenDashIcons.Bell, "Now playing and callers", if (mediaAccessGranted) "Shown on the dash" else "Needs notification access",
                 onClick = { runCatching { ctx.startActivity(com.example.opendash.media.MediaInfoProvider.accessSettingsIntent()) } }) {
                 OdSwitch(mediaAccessGranted) {
@@ -207,8 +222,8 @@ fun SettingsScreen(
                 OdSwitch(dashTurnCircle) { com.example.opendash.data.NavSettings.setDashTurnCircle(ctx, it) }
             }
             Divider()
-            Row1(OpenDashIcons.Road, "Road name on the dash",
-                if (roadNameOnDash) "Band shows the road while navigating" else "Band shows music controls while navigating",
+            Row1(OpenDashIcons.Road, "Arrival time on the dash",
+                if (roadNameOnDash) "Band shows arrival time and time left" else "Band shows music controls while navigating",
                 onClick = { com.example.opendash.data.NavSettings.setRoadNameOnDash(ctx, !roadNameOnDash) }) {
                 OdSwitch(roadNameOnDash) { com.example.opendash.data.NavSettings.setRoadNameOnDash(ctx, it) }
             }
@@ -224,6 +239,150 @@ fun SettingsScreen(
                     if (callAccessGranted) openAppSettings() else callPermissionLauncher.launch(android.Manifest.permission.ANSWER_PHONE_CALLS)
                 }
             }
+        }
+
+        // ── Maps: pick Google or OpenFreeMap; each tab holds only what belongs to it ──
+        Section("Maps")
+        val user by com.example.opendash.data.ApiKeys.user.collectAsState()
+        val routingPref by com.example.opendash.data.NavSettings.routing.collectAsState()
+        val usage by com.example.opendash.data.ApiUsage.counts.collectAsState()
+        val oldDash by com.example.opendash.data.NavSettings.oldDashRenderer.collectAsState()
+        val hasGoogleKey = user.googleMaps.isNotBlank() || com.example.opendash.data.ApiKeys.hasBuildDefault(com.example.opendash.data.ApiKeys.KEY_GOOGLE)
+        val hasMapboxKey = user.mapbox.isNotBlank() || com.example.opendash.data.ApiKeys.hasBuildDefault(com.example.opendash.data.ApiKeys.KEY_MAPBOX)
+        val imagesBlocked by com.example.opendash.data.GoogleTiles.imagesBlocked.collectAsState()
+        // Locked option tapped: explain what's missing, offer to add the key.
+        var needKey by remember { mutableStateOf<Pair<String, String>?>(null) }   // (key sheet, message)
+        needKey?.let { (sheet, msg) ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { needKey = null },
+                title = { Text("Key needed", fontFamily = AppFont) },
+                text = { Text(msg, fontFamily = AppFont) },
+                confirmButton = { androidx.compose.material3.TextButton({ needKey = null; keySheet = sheet }) { Text("Add key", fontFamily = AppFont) } },
+                dismissButton = { androidx.compose.material3.TextButton({ needKey = null }) { Text("Not now", fontFamily = AppFont) } },
+            )
+        }
+        var showRendererInfo by remember { mutableStateOf(false) }
+        if (showRendererInfo) OSheet({ showRendererInfo = false }) {
+            OSheetHead("Dash renderer", "New vs old", { showRendererInfo = false })
+            Spacer(Modifier.height(12.dp))
+            listOf(
+                "New (default)" to "Draws the same OpenFreeMap map as the app, on the phone's graphics chip, straight into the dash video. Sharp text and roads, same night look as the app, smooth rotation.",
+                "Old" to "Builds the dash map from small OpenStreetMap pictures stitched on the CPU. Blurrier labels and names don't turn with the map, but it's the renderer that has been tested longest on the bike.",
+                "When to use old" to "Only as a fallback: if the new renderer makes the phone hot, stutters or shows a blank map on a ride. Reconnect to the dash after switching.",
+                "Google tab" to "With Google picked, the dash always uses Google's map pictures, so this switch only exists on the OpenFreeMap tab.",
+            ).forEach { (t, d) ->
+                Text(t, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+                Text(d, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = AppFont, lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+            }
+        }
+        fun keyState(userValue: String, pref: String): Pair<String, Boolean> = when {
+            userValue.isNotBlank() -> "Your key" to true
+            com.example.opendash.data.ApiKeys.hasBuildDefault(pref) -> "Built-in key" to true
+            else -> "Not set" to false
+        }
+        Card {
+            Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp)) {
+                Segmented(listOf("OpenFreeMap", "Google"), if (googleMaps) 1 else 0,
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { com.example.opendash.data.NavSettings.setGoogleMaps(ctx, it == 1) }
+            }
+            if (googleMaps) {
+                Row1(OpenDashIcons.Layers, "Google maps", when {
+                    imagesBlocked && hasGoogleKey -> "Map images blocked right now: using official tiles (your key)"
+                    imagesBlocked -> "Map images blocked right now: showing OpenFreeMap"
+                    hasGoogleKey -> "Free map images. Official tiles only as a backup"
+                    else -> "Free map images, no key needed"
+                }) {
+                    // What the Google map is drawing from right now (switches by itself).
+                    KeyStatus(when { imagesBlocked && hasGoogleKey -> "Official tiles"; imagesBlocked -> "OpenFreeMap"; else -> "Map images" },
+                        !imagesBlocked)
+                    Spacer(Modifier.width(4.dp))
+                    InfoDot { showGoogleInfo = true }
+                }
+                Divider()
+                val gg = keyState(user.googleMaps, com.example.opendash.data.ApiKeys.KEY_GOOGLE)
+                Row1(OpenDashIcons.Search, "Google Maps key", "Maps, two-wheeler routing, search",
+                    onClick = { keySheet = "google" }) { KeyStatus(gg.first, gg.second); Chevron() }
+                Divider()
+                // Road traffic is Google's own layer on the free images: no key. The key adds
+                // refreshing your route's traffic while riding.
+                Row1(OpenDashIcons.Broadcast, "Live traffic",
+                    if (hasGoogleKey) "Traffic on the roads, and your route's traffic refreshed every 2 min"
+                    else "Traffic colours on the roads. Add a key to also refresh your route's traffic") {
+                    OdSwitch(liveTraffic) { NavSettings.setLiveTraffic(ctx, it) }
+                }
+                // Usage only exists once a Google key is added.
+                if (hasGoogleKey) {
+                    Divider()
+                    val total = listOf(com.example.opendash.data.ApiUsage.GOOGLE_TILES, com.example.opendash.data.ApiUsage.GOOGLE_ROUTES,
+                        com.example.opendash.data.ApiUsage.GOOGLE_PLACES).sumOf { usage[it] ?: 0 }
+                    Row1(OpenDashIcons.Gauge, "Google usage", if (total == 0) "Nothing used this month" else "%,d requests this month".format(total),
+                        onClick = { page = MorePage.USAGE }) { Chevron() }
+                }
+            } else {
+                Row1(OpenDashIcons.Layers, "OpenFreeMap", "Free, no key. Sharp vector map on the app and the dash")
+                Divider()
+                Row1(OpenDashIcons.Download, "Offline maps", "Ride with no signal", onClick = onOpenOfflineMaps) { Chevron() }
+                Divider()
+                val mb = keyState(user.mapbox, com.example.opendash.data.ApiKeys.KEY_MAPBOX)
+                val mbUsed = usage[com.example.opendash.data.ApiUsage.MAPBOX] ?: 0
+                Row1(OpenDashIcons.Layers, "Mapbox key", "Routing with stops, search",
+                    onClick = { keySheet = "mapbox" }) { KeyStatus(mb.first, mb.second); Chevron() }
+                if (hasMapboxKey) {
+                    Divider()
+                    Row1(OpenDashIcons.Gauge, "Mapbox usage",
+                        "%,d / %,d routes this month".format(mbUsed, com.example.opendash.data.ApiUsage.FREE[com.example.opendash.data.ApiUsage.MAPBOX] ?: 0),
+                        onClick = { page = MorePage.USAGE_MAPBOX }) { Chevron() }
+                }
+                Divider()
+                Row1(OpenDashIcons.Dash, "Use old dash renderer",
+                    if (oldDash) "Dash shows OpenStreetMap pictures. Reconnect to apply"
+                    else "Off: dash draws OpenFreeMap on the GPU (new). Reconnect to apply",
+                    onClick = { com.example.opendash.data.NavSettings.setOldDashRenderer(ctx, !oldDash) }) {
+                    InfoDot { showRendererInfo = true }
+                    Spacer(Modifier.width(6.dp))
+                    OdSwitch(oldDash) { com.example.opendash.data.NavSettings.setOldDashRenderer(ctx, it) }
+                }
+            }
+            // Shared by both maps: same card as the tabs, set apart by a full-width labelled rule.
+            GroupDivider("Both maps")
+            Row1(OpenDashIcons.Layers, "Map look", when (mapMode) { 1 -> "Always day"; 2 -> "Always night"; else -> "Night after sunset, day after sunrise" })
+            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                Segmented(listOf("Auto", "Day", "Night"), mapMode,
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { com.example.opendash.data.NavSettings.setMapMode(ctx, it) }
+            }
+            Divider()
+            Row1(OpenDashIcons.Route, "Routing", when (routingPref) {
+                1 -> "Google first"; 3 -> "Mapbox first"
+                else -> "Best available"
+            } + ". The other takes over if it fails or runs out")
+            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                val routeOpts = listOf(0, 1, 3)   // Auto, Google, Mapbox
+                // A provider without its key can't be picked (shown as Auto until the key is added).
+                val shown = routingPref.takeIf { (it != 1 || hasGoogleKey) && (it != 3 || hasMapboxKey) } ?: 0
+                Segmented(listOf("Auto", "Google", "Mapbox"), routeOpts.indexOf(shown).coerceAtLeast(0),
+                    track = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    locked = buildSet { if (!hasGoogleKey) add(1); if (!hasMapboxKey) add(2) },
+                    onLocked = { i -> needKey = if (i == 1) "google" to "Google routing (with the real two-wheeler profile) needs your own Google Maps key."
+                                                else "mapbox" to "Mapbox routing needs your own Mapbox access token." },
+                ) { com.example.opendash.data.NavSettings.setRouting(ctx, routeOpts[it]) }
+            }
+            Divider()
+            val stopFree by com.example.opendash.data.ApiUsage.stopAtFree.collectAsState()
+            Row1(OpenDashIcons.Gauge, "Stop at free limit",
+                if (stopFree) "A paid service pauses once its free monthly amount is used, until the 1st"
+                else "Off: services keep going and bill your account past the free amount",
+                onClick = { com.example.opendash.data.ApiUsage.setStopAtFree(!stopFree) }) {
+                OdSwitch(stopFree) { com.example.opendash.data.ApiUsage.setStopAtFree(it) }
+            }
+        }
+
+        // ── Group ride server ──
+        Section("Group ride")
+        Card {
+            val sb = keyState(if (user.supabaseUrl.isNotBlank() && user.supabaseAnon.isNotBlank()) "set" else "",
+                com.example.opendash.data.ApiKeys.KEY_SUPABASE_URL)
+            Row1(OpenDashIcons.GroupRide, "Group ride server", null, onClick = { keySheet = "supabase" }) { KeyStatus(sb.first, sb.second); Chevron() }
         }
 
         // ── Dash wallpaper ──
@@ -309,76 +468,25 @@ fun SettingsScreen(
                         SmallChip(OpenDashIcons.Trash, "Remove") { dashViewModel.clearWallpaper() }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
-                FieldLabel("Switch automatically")
-                val opts = listOf(0, 60, 300, 600)
-                Segmented(listOf("Off", "1 min", "5 min", "10 min"), opts.indexOf(slideshowInterval).coerceAtLeast(0),
-                    track = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    slideshowInterval = opts[it]; dashViewModel.setWallpaperSlideshowInterval(opts[it])
-                }
             }
         }
 
         // ── Navigation ──
         Section("Navigation")
         Card {
-            Row1(OpenDashIcons.Download, "Offline maps", "Ride with no signal", onClick = onOpenOfflineMaps) { Chevron() }
-            Divider()
-            Row1(OpenDashIcons.Layers, "Map look", when (mapMode) { 1 -> "Always day"; 2 -> "Always night"; else -> "Night after sunset, day after sunrise" })
-            Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
-                Segmented(listOf("Auto", "Day", "Night"), mapMode,
-                    track = MaterialTheme.colorScheme.surfaceContainerHigh) { com.example.opendash.data.NavSettings.setMapMode(ctx, it) }
-            }
-            Divider()
-            Row1(OpenDashIcons.Dash, "Dash map: MapLibre (beta)",
-                if (dashMapLibre) "Same map as the app, drawn on the phone's GPU. Reconnect to apply" else "Off: map pictures",
-                onClick = { com.example.opendash.data.NavSettings.setDashMapLibre(ctx, !dashMapLibre) }) {
-                OdSwitch(dashMapLibre) { com.example.opendash.data.NavSettings.setDashMapLibre(ctx, it) }
-            }
-            Divider()
-            Row1(OpenDashIcons.Layers, "Google map images", if (googleMaps) "Google look on the dash and app maps" else "Off: OpenFreeMap / OpenStreetMap",
-                onClick = { com.example.opendash.data.NavSettings.setGoogleMaps(ctx, !googleMaps) }) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(32.dp).clip(CircleShape)
-                    .clickable { showGoogleInfo = true }) {
-                    Text("i", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold, fontFamily = AppFont)
-                }
-                Spacer(Modifier.width(6.dp))
-                OdSwitch(googleMaps) { com.example.opendash.data.NavSettings.setGoogleMaps(ctx, it) }
-            }
-            Divider()
-            val hasGoogle = com.example.opendash.data.ApiKeys.user.collectAsState().value.googleMaps.isNotBlank() ||
-                com.example.opendash.data.ApiKeys.googleMaps.isNotBlank()
-            Row1(OpenDashIcons.Broadcast, "Live traffic",
-                if (hasGoogle) "Refresh traffic every 2 min while riding" else "Needs a Google Maps key",
-                onClick = if (hasGoogle) null else ({ keySheet = "google" })) {
-                if (hasGoogle) OdSwitch(liveTraffic) { NavSettings.setLiveTraffic(ctx, it) }
-                else Box(Modifier.alpha(0.35f)) { OdSwitch(false) { keySheet = "google" } }
-            }
-            Divider()
             Row1(OpenDashIcons.Route, "Custom trails", "Record rides and import GPX") {
                 OdSwitch(customTrailsEnabled) { NavSettings.setCustomTrailsEnabled(ctx, it) }
             }
-        }
-
-        // ── Map services (keys) ──
-        Section("Map services")
-        val user by com.example.opendash.data.ApiKeys.user.collectAsState()
-        fun keyState(userValue: String, pref: String): Pair<String, Boolean> = when {
-            userValue.isNotBlank() -> "Your key" to true
-            com.example.opendash.data.ApiKeys.hasBuildDefault(pref) -> "Built-in key" to true
-            else -> "Not set" to false
-        }
-        Card {
-            val mb = keyState(user.mapbox, com.example.opendash.data.ApiKeys.KEY_MAPBOX)
-            Row1(OpenDashIcons.Layers, "Mapbox", null, onClick = { keySheet = "mapbox" }) { KeyStatus(mb.first, mb.second); Chevron() }
             Divider()
-            val gg = keyState(user.googleMaps, com.example.opendash.data.ApiKeys.KEY_GOOGLE)
-            Row1(OpenDashIcons.Search, "Google Maps", null, onClick = { keySheet = "google" }) { KeyStatus(gg.first, gg.second); Chevron() }
+            val expensesOn by NavSettings.expensesEnabled.collectAsState()
+            Row1(OpenDashIcons.Chart, "Expenses", "Fuel log and costs tab") {
+                OdSwitch(expensesOn) { NavSettings.setExpensesEnabled(ctx, it) }
+            }
             Divider()
-            val sb = keyState(if (user.supabaseUrl.isNotBlank() && user.supabaseAnon.isNotBlank()) "set" else "",
-                com.example.opendash.data.ApiKeys.KEY_SUPABASE_URL)
-            Row1(OpenDashIcons.GroupRide, "Group ride server", null, onClick = { keySheet = "supabase" }) { KeyStatus(sb.first, sb.second); Chevron() }
+            val garageOn by NavSettings.garageEnabled.collectAsState()
+            Row1(OpenDashIcons.Motor, "Garage", "Bikes, odometer and maintenance") {
+                OdSwitch(garageOn) { NavSettings.setGarageEnabled(ctx, it) }
+            }
         }
 
         // ── App ──
@@ -392,6 +500,17 @@ fun SettingsScreen(
             Divider()
             Row1(OpenDashIcons.Wallet, "Currency", "${selectedCurrency.displayName} (${selectedCurrency.symbol})",
                 onClick = { showCurrency = true }) { Chevron() }
+            Divider()
+            val upd by com.example.opendash.data.AppUpdate.state.collectAsState()
+            Row1(OpenDashIcons.Download, "Check for updates",
+                when (val u = upd) {
+                    is com.example.opendash.data.AppUpdate.State.Available -> "OpenDash ${u.release.version} is available"
+                    is com.example.opendash.data.AppUpdate.State.UpToDate -> "Up to date · ${BuildConfig.VERSION_NAME}"
+                    is com.example.opendash.data.AppUpdate.State.Downloading -> "Downloading ${(u.progress * 100).toInt()}%"
+                    is com.example.opendash.data.AppUpdate.State.Ready -> "Ready to install"
+                    else -> "You have ${BuildConfig.VERSION_NAME}"
+                },
+                onClick = { com.example.opendash.data.AppUpdate.openSheet() }) { Chevron() }
         }
 
         // Footer
@@ -402,8 +521,13 @@ fun SettingsScreen(
             FooterLink("Privacy") { page = MorePage.PRIVACY }
             Text("·", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
             FooterLink("License") { page = MorePage.LICENSE }
+            Text("·", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
+            FooterLink("Logs") { page = MorePage.LOGS }
         }
-        Text("OpenDash ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant,
+        val footFw by com.example.opendash.data.DashFirmware.reported.collectAsState()
+        val footFwManual by com.example.opendash.data.DashFirmware.manual.collectAsState()
+        val footDash = footFw.ifBlank { footFwManual }
+        Text("OpenDash ${BuildConfig.VERSION_NAME}" + (if (footDash.isNotBlank()) " · Dash $footDash" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp, fontFamily = AppFont, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp))
     }
 
@@ -426,6 +550,17 @@ private fun Card(padding: androidx.compose.ui.unit.Dp = 0.dp, content: @Composab
             .padding(if (padding > 0.dp) padding else 0.dp).padding(vertical = if (padding > 0.dp) 0.dp else 4.dp),
         content = content,
     )
+}
+
+@Composable
+private fun GroupDivider(label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 2.dp)) {
+        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = AppFont, modifier = Modifier.padding(horizontal = 10.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+    }
 }
 
 @Composable
@@ -585,12 +720,15 @@ internal fun ApiKeySheet(kind: String, onDismiss: () -> Unit) {
     var mapbox by remember { mutableStateOf(user.mapbox) }
     var supaUrl by remember { mutableStateOf(user.supabaseUrl) }
     var supaKey by remember { mutableStateOf(user.supabaseAnon) }
+    var checkMsg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     data class Info(val title: String, val tag: String, val why: String, val steps: List<String>, val url: String)
     val info = when (kind) {
         "google" -> Info("Google Maps", "Optional",
-            "Adds true two-wheeler routing and better place search. Mapbox alone is enough to ride.",
-            listOf("Create a project at console.cloud.google.com", "Enable Routes API and Places API (New)",
+            "Official Google maps, true two-wheeler routing and better place search. Billed to your own Google account after its free monthly amount.",
+            listOf("Create a project at console.cloud.google.com", "Enable Map Tiles API, Routes API and Places API (New)",
                 "Credentials, then Create credentials, then API key", "Paste the key below"),
             "https://console.cloud.google.com/apis/credentials")
         "supabase" -> Info("Group ride server", "Optional",
@@ -635,13 +773,31 @@ internal fun ApiKeySheet(kind: String, onDismiss: () -> Unit) {
 
         Spacer(Modifier.height(14.dp))
         when (kind) {
-            "google" -> { FieldLabel("API key"); InputBox(google, { google = it.trim() }, "AIza…") }
+            "google" -> { FieldLabel("API key"); InputBox(google, { google = it.trim(); checkMsg = null }, "AIza…") }
             "supabase" -> {
                 FieldLabel("Project URL"); InputBox(supaUrl, { supaUrl = it.trim() }, "https://…supabase.co")
                 Spacer(Modifier.height(12.dp))
                 FieldLabel("Anon public key"); InputBox(supaKey, { supaKey = it.trim() }, "eyJ…")
             }
             else -> { FieldLabel("Access token"); InputBox(mapbox, { mapbox = it.trim() }, "pk.…") }
+        }
+
+        if (kind == "google") {
+            val k = google
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                SmallChip(OpenDashIcons.Check, if (checking) "Checking…" else "Check key") {
+                    if (k.isBlank() || checking) return@SmallChip
+                    checking = true
+                    scope.launch {
+                        val err = com.example.opendash.data.GoogleTiles.check(k)
+                        checkMsg = (err ?: "Key works") to (err == null); checking = false
+                    }
+                }
+                checkMsg?.let { (m, ok) ->
+                    Spacer(Modifier.width(10.dp))
+                    Text(m, color = if (ok) Color(0xFF2E7D32) else Color(0xFFD64545), fontSize = 13.sp, fontFamily = AppFont)
+                }
+            }
         }
 
         Spacer(Modifier.height(20.dp))
@@ -665,14 +821,40 @@ private fun MoreInformationPage(page: MorePage, onBack: () -> Unit) {
     // Help is steps; Terms / License stay short paragraphs.
     val help = listOf(
         Triple(OpenDashIcons.Wifi, "Connect to the Tripper Dash", listOf(
-            "Turn the bike on", "Tap Connect dash on Home", "Pick the RE_ network and confirm its name")),
+            "Turn the bike on and open Home → Connect dash",
+            "Pick the RE_ Wi-Fi network and confirm its name",
+            "Mobile data keeps working: the dash Wi-Fi is used only for the dash",
+            "If the link drops, OpenDash reconnects on its own")),
         Triple(OpenDashIcons.Navi, "Navigate", listOf(
-            "Share a place from Google Maps, or search in Navigate", "Check the route, then send it to the dash",
-            "Lock the phone. The dash keeps showing the map")),
-        Triple(OpenDashIcons.Gauge, "Joystick", listOf(
-            "Left / right: switch wallpaper while idle", "Up: answer a phone call", "Down: reject or end a call")),
-        Triple(OpenDashIcons.Bell, "Media and calls", listOf(
-            "Allow notification access for now playing and callers", "Allow call control to answer with the joystick")),
+            "Share a place from Google Maps, or search in Navigate",
+            "Pick Car or Bike, check the route and alternatives, then Send to dash",
+            "Lock the phone. The dash keeps showing the map with the screen off",
+            "Routes are saved when planned, so riding works without internet")),
+        Triple(OpenDashIcons.Layers, "Maps", listOf(
+            "OpenFreeMap is the default. Download areas in Offline maps for no-signal rides",
+            "Google maps show free map images; with your key, official tiles take over only if the images are blocked",
+            "No internet: the dash falls back to OpenFreeMap and offline areas",
+            "Usage pages show your key use. Stop at free limit pauses a key before it costs money")),
+        Triple(OpenDashIcons.Gauge, "Joystick on the map", listOf(
+            "Up / down: zoom in / out",
+            "Press: recenter on your position",
+            "Left or right: switch to music mode (a badge shows on the dash)")),
+        Triple(OpenDashIcons.Play, "Joystick in music mode", listOf(
+            "Up / down: volume",
+            "Press: play / pause",
+            "Left / right: previous / next track",
+            "Goes back to map mode by itself after a few seconds idle")),
+        Triple(OpenDashIcons.Phone, "Calls", listOf(
+            "Incoming calls show the caller on the dash ring",
+            "Joystick up: answer. Down: reject, or end an active call",
+            "Other joystick moves are paused during a call",
+            "Needs Joystick call control on, plus phone permission")),
+        Triple(OpenDashIcons.Dash, "When idle", listOf(
+            "No route: the dash shows your wallpaper",
+            "Joystick left / right switches wallpaper")),
+        Triple(OpenDashIcons.Bell, "Media and callers", listOf(
+            "Allow notification access for now playing and caller names",
+            "Turn on Always show music to keep it on the dash while playing")),
     )
     val paras = when (page) {
         MorePage.TERMS -> listOf(

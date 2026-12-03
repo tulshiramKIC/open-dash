@@ -36,6 +36,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -292,17 +293,16 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                     .border(6.dp, Color(0xFF0D0F10), CircleShape)
                     .border(2.dp, Line2, CircleShape),
             ) {
+                // Preview box width in dp, to match the dash's field of view (see previewZoom).
+                var previewWidthDp by remember { mutableStateOf(0f) }
+                val density = androidx.compose.ui.platform.LocalDensity.current
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .fillMaxHeight(VIDEO_BAND_FRACTION)
                         .align(Alignment.TopCenter)
+                        .then(androidx.compose.ui.Modifier.onSizeChanged { previewWidthDp = with(density) { it.width.toDp().value } })
                 ) {
-                    // Google-blue-dot behavior: while standing still the marker's arrow
-                    // follows the phone's compass (map/camera unaffected); once moving,
-                    // GPS travel bearing takes over for both.
-                    val deviceAzimuth by rememberDeviceAzimuth()
-                    val stationary = (ui.speedKmh ?: 0) < 5
                     // Streaming: show the EXACT frame sent to the dash (map, arrow, labels).
                     val live = liveFrame
                     if (live != null) androidx.compose.foundation.Image(
@@ -317,13 +317,13 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
                         hasLocationPermission = hasEssentialPermissions(),
                         navMode = ui.headingUp,
                         riderBearing = ui.riderBearing,
-                        zoom = ui.mapZoom.toDouble(),
+                        zoom = previewZoom(ui.mapZoom, previewWidthDp),
                         satellite = satellite,
                         recenterKey = recenterKey,
                         showAttribution = false,
                         riderIconScale = 1.35f,
                         cameraAheadOffset = true,
-                        markerBearing = if (stationary) deviceAzimuth else null,
+                        markerBearing = null,   // GPS heading only, same as the real dash (no compass)
                         bikeMarker = bikeMarker,
                         // Group Ride is deliberately absent here: peers render ONLY on the
                         // Navigate map — the dash stays a clean solo-navigation surface.
@@ -339,8 +339,8 @@ fun DashScreen(vm: DashViewModel = viewModel()) {
 
                 NativeClusterMock(
                     speedKmh = ui.speedKmh,
-                    // Same string the dash banner gets: per-step guidance, else destination.
-                    bannerText = ui.maneuver ?: ui.destinationName,
+                    // Same string the dash banner gets: arrival time + time left.
+                    bannerText = ui.dashBanner ?: ui.destinationName,
                     remainingKm = ui.remainingKm,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -922,4 +922,18 @@ private fun DashStat(value: String, label: String, modifier: Modifier) {
         Text(value, color = MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = AppFont, modifier = Modifier.padding(top = 2.dp))
     }
+}
+
+
+/**
+ * Phone-preview zoom that shows the same stretch of road as the real dash. The dash draws
+ * [dashZoom] as MapLibre zoom-1 on a [com.example.opendash.dash.video.DashEncoder.WIDTH]-px frame
+ * at [com.example.opendash.dash.video.MapLibreDashRenderer.DPI] (≈421 dp wide); the preview box is
+ * [boxWidthDp] wide, so it needs log2(box/421) more zoom to cover the same ground.
+ */
+private fun previewZoom(dashZoom: Int, boxWidthDp: Float): Double {
+    val dashWidthDp = com.example.opendash.dash.video.DashEncoder.WIDTH /
+        (com.example.opendash.dash.video.MapLibreDashRenderer.DPI / 160.0)
+    if (boxWidthDp <= 0f) return dashZoom - 1.0
+    return dashZoom - 1.0 + kotlin.math.ln(boxWidthDp / dashWidthDp) / kotlin.math.ln(2.0)
 }

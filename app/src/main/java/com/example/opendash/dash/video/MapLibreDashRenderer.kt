@@ -39,7 +39,7 @@ class MapLibreDashRenderer(
     private val height: Int,
     private val drawOverlays: (Canvas, Int, Int) -> Unit,
 ) {
-    private companion object {
+    companion object {
         const val TAG = "MapLibreDash"
         const val STYLE_URL = com.example.opendash.data.OfflineMaps.MAP_STYLE_URL
         const val DPI = 200            // ~1.25x: labels readable on the small round dash
@@ -109,12 +109,17 @@ class MapLibreDashRenderer(
             m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
                 com.example.opendash.ui.components.disable3dBuildingsPublic(st)
                 if (f.night) com.example.opendash.ui.components.applyGoogleNightPublic(st)
+                st.addSource(GeoJsonSource("route-done"))
                 st.addSource(GeoJsonSource("route"))
+                // Ridden part: plain grey, no outline, under the road ahead (matches the phone map).
+                st.addLayer(LineLayer("route-done-line", "route-done").withProperties(
+                    PropertyFactory.lineColor(android.graphics.Color.rgb(154, 160, 166)), PropertyFactory.lineWidth(6f),
+                    PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
                 st.addLayer(LineLayer("route-casing", "route").withProperties(
-                    PropertyFactory.lineColor(android.graphics.Color.WHITE), PropertyFactory.lineWidth(9f),
+                    PropertyFactory.lineColor(android.graphics.Color.parseColor(com.example.opendash.ui.theme.RouteColors.STROKE)), PropertyFactory.lineWidth(9f),
                     PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
                 st.addLayer(LineLayer("route-line", "route").withProperties(
-                    PropertyFactory.lineColor(android.graphics.Color.rgb(66, 133, 244)), PropertyFactory.lineWidth(6f),
+                    PropertyFactory.lineColor(android.graphics.Color.parseColor(com.example.opendash.ui.theme.RouteColors.ACTIVE)), PropertyFactory.lineWidth(6f),
                     PropertyFactory.lineCap("round"), PropertyFactory.lineJoin("round")))
                 setRoute(st, f)
             }
@@ -134,12 +139,23 @@ class MapLibreDashRenderer(
 
     private var routeSig = 0
     private fun setRoute(st: Style, f: MapRenderer.Frame) {
-        val sig = f.route.size * 31 + (f.route.firstOrNull()?.lat?.hashCode() ?: 0)
+        val split = if (f.route.size >= 2) f.travelledIdx.coerceIn(0, f.route.size - 1) else 0
+        val sig = (f.route.size * 31 + (f.route.firstOrNull()?.lat?.hashCode() ?: 0)) * 31 + split
         if (sig == routeSig && st.getSource("route") != null) return
         routeSig = sig
         val src = st.getSourceAs<GeoJsonSource>("route") ?: return
-        if (f.route.size < 2) { src.setGeoJson(org.maplibre.geojson.FeatureCollection.fromFeatures(emptyList())); return }
-        src.setGeoJson(LineString.fromLngLats(f.route.map { Point.fromLngLat(it.lng, it.lat) }))
+        val done = st.getSourceAs<GeoJsonSource>("route-done")
+        val empty = org.maplibre.geojson.FeatureCollection.fromFeatures(emptyList())
+        if (f.route.size < 2) { src.setGeoJson(empty); done?.setGeoJson(empty); return }
+        fun line(pts: List<com.example.opendash.dash.nav.GeoPoint>) =
+            LineString.fromLngLats(pts.map { Point.fromLngLat(it.lng, it.lat) })
+        if (split > 0) {
+            done?.setGeoJson(line(f.route.subList(0, split + 1)))
+            src.setGeoJson(line(f.route.subList(split, f.route.size)))
+        } else {
+            done?.setGeoJson(empty)
+            src.setGeoJson(line(f.route))
+        }
     }
 
     /** Google-style blue arrow in a white disc where the rider is on screen. */

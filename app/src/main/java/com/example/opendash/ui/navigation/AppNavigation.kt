@@ -1,5 +1,7 @@
 package com.example.opendash.ui.navigation
 
+import com.example.opendash.ui.components.ConnectivityBanner
+import com.example.opendash.ui.components.DashHealthBanner
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -80,12 +82,18 @@ fun AppNavigation(
     val currentRoute = navBackStackEntry?.destination?.route
 
     val customTrailsEnabled by com.example.opendash.data.NavSettings.customTrailsEnabled.collectAsState()
-    val activeBottomTabs = remember(customTrailsEnabled) {
-        if (customTrailsEnabled) bottomTabs
-        else bottomTabs.filter { it.screen != Screen.Trails }
+    val expensesEnabled by com.example.opendash.data.NavSettings.expensesEnabled.collectAsState()
+    val garageEnabled by com.example.opendash.data.NavSettings.garageEnabled.collectAsState()
+    val activeBottomTabs = remember(customTrailsEnabled, expensesEnabled, garageEnabled) {
+        bottomTabs.filter {
+            (customTrailsEnabled || it.screen != Screen.Trails) &&
+                (expensesEnabled || it.screen != Screen.Expenses) &&
+                (garageEnabled || it.screen != Screen.Garage)
+        }
     }
 
-    val showBottomNav = currentRoute in shellRoutes && currentRoute != Screen.Route.route
+    var settingsSubPage by remember { mutableStateOf(false) }
+    val showBottomNav = currentRoute in shellRoutes && currentRoute != Screen.Route.route && !settingsSubPage
     // No tab-swipe on the Route tab — horizontal drags there pan the map.
     val canSwipeBottomTabs = currentRoute in bottomRoutes && currentRoute != Screen.Route.route
 
@@ -315,6 +323,7 @@ fun AppNavigation(
                         dashViewModel = dashViewModel,
                         onBack = { navController.navigate(Screen.Home.route) { launchSingleTop = true } },
                         onOpenOfflineMaps = { navController.navigate(Screen.OfflineMaps.route) },
+                        onSubPage = { settingsSubPage = it },
                     )
                 }
 
@@ -339,6 +348,22 @@ fun AppNavigation(
                     )
             )
 
+            // Floating "now navigating" bar above the dock (not on Navigate/Dash: they show full guidance).
+            if (routeState.navigating && currentRoute != Screen.Dash.route) {
+                NavMiniBar(
+                    maneuverType = dashUi.maneuverType,
+                    nextTurnM = dashUi.nextTurnM,
+                    instruction = dashUi.maneuver,
+                    destination = routeState.destination?.name,
+                    remainingKm = dashUi.remainingKm,
+                    etaMinutes = dashUi.etaMinutes,
+                    totalKm = routeState.route?.totalMeters?.div(1000.0),
+                    onOpen = { navigateTopLevel(Screen.Route) },
+                    onStop = { routeViewModel.clear(); dashViewModel.exitNavigation() },
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 86.dp),
+                )
+            }
+
             OpenDashBottomNav(
                 currentRoute = activeBottomRoute(currentRoute),
                 activeTabs = activeBottomTabs,
@@ -349,6 +374,18 @@ fun AppNavigation(
                     .padding(bottom = 12.dp)
             )
         }
+        // "No internet" / "Back online" bar at the top for a few seconds.
+        DashHealthBanner()
+        ConnectivityBanner()
+        ConnectionReportHost()
+        UpdateSheetHost()
+        // Quiet update check on start (release builds, at most every 6 h).
+        val updCtx = androidx.compose.ui.platform.LocalContext.current
+        LaunchedEffect(Unit) { com.example.opendash.data.AppUpdate.autoCheck(updCtx) }
+        // First launch: walk the rider through the one-time bike setup.
+        val setupCtx = androidx.compose.ui.platform.LocalContext.current
+        var firstSetup by remember { mutableStateOf(!BikeSetup.shownOnce(setupCtx)) }
+        if (firstSetup) BikeSetupSheet(dashViewModel) { BikeSetup.markShown(setupCtx); firstSetup = false }
     }
 }
 
@@ -384,8 +421,9 @@ private fun OpenDashBottomNav(
         modifier = modifier
             .clip(CircleShape)
             .background(InkCard)
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = dockPad(activeTabs.size), vertical = 6.dp),
+        // Fewer tabs → more breathing room: 6 tabs 6 dp, 5 → 11, 4 → 16, 3 → 21, capped at 24.
+        horizontalArrangement = Arrangement.spacedBy(dockGap(activeTabs.size)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         activeTabs.forEach { tab ->
@@ -410,3 +448,7 @@ private fun OpenDashBottomNav(
         }
     }
 }
+
+
+private fun dockGap(tabs: Int): androidx.compose.ui.unit.Dp = (6 + (6 - tabs).coerceAtLeast(0) * 5).coerceAtMost(24).dp
+private fun dockPad(tabs: Int): androidx.compose.ui.unit.Dp = if (tabs >= 5) 6.dp else 10.dp

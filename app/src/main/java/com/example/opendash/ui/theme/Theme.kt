@@ -28,10 +28,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Light / dark selection. SYSTEM follows the OS, TIME goes dark from 19:00 to 06:00. */
+/** App light / dark. SYSTEM follows the OS. (Day/night for MAPS lives in Settings → Maps → Map look.) */
 enum class ThemeMode(val label: String, val short: String) {
     SYSTEM("Follow system", "Auto"),
-    TIME("Dark after sunset", "Time"),
     LIGHT("Light", "Light"),
     DARK("Dark", "Dark"),
 }
@@ -163,15 +162,8 @@ fun OpenDashTheme(content: @Composable () -> Unit) {
     }
     val mode by OpenDashThemeController.mode.collectAsState()
     val dynamic by OpenDashThemeController.dynamic.collectAsState()
-    val nightByClock by produceState(initialValue = isNightNow(), mode) {
-        while (mode == ThemeMode.TIME) {
-            value = isNightNow()
-            delay(60_000)
-        }
-    }
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.TIME -> nightByClock
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
@@ -205,7 +197,4 @@ fun OpenDashTheme(content: @Composable () -> Unit) {
     }
 }
 
-private fun isNightNow(): Boolean {
-    val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return h >= 19 || h < 6
-}
+

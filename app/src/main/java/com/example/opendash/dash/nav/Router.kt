@@ -61,14 +61,24 @@ object Router {
         alternatives: Boolean = true,
         mode: TravelMode = currentMode,
     ): List<Route> = withContext(Dispatchers.IO) {
-        val online = runCatching {
-            if (com.example.opendash.data.ApiKeys.googleMaps.isNotBlank() && stops.isEmpty()) {
-                val google = googleRoutes(from, to, stops, alternatives, mode)
-                if (google.isNotEmpty()) return@runCatching google
-                DebugLog.w(TAG) { "Google Routes empty — falling back to Mapbox" }
-            }
-            mapboxRoutes(from, to, stops, alternatives, mode)
-        }.getOrDefault(emptyList())
+        // Preferred provider first (Settings → Maps → Routing), the rest take over when it fails
+        // or runs out of quota. Providers without a key are skipped.
+        val keys = com.example.opendash.data.ApiKeys
+        val google = 1; val mapbox = 3
+        val order = if (com.example.opendash.data.NavSettings.routing.value == mapbox) listOf(mapbox, google)
+                    else listOf(google, mapbox)
+        var online: List<Route> = emptyList()
+        for (p in order) {
+            online = runCatching {
+                when (p) {
+                    google -> if (keys.googleMaps.isNotBlank() && stops.isEmpty() &&
+                        !com.example.opendash.data.ApiUsage.blocked(com.example.opendash.data.ApiUsage.GOOGLE_ROUTES)) googleRoutes(from, to, stops, alternatives, mode) else emptyList()
+                    else -> if (keys.mapbox.isNotBlank() &&
+                        !com.example.opendash.data.ApiUsage.blocked(com.example.opendash.data.ApiUsage.MAPBOX)) mapboxRoutes(from, to, stops, alternatives, mode) else emptyList()
+                }
+            }.getOrDefault(emptyList())
+            if (online.isNotEmpty()) break
+        }
         if (online.isNotEmpty()) return@withContext online
         // No signal / no key / provider failed → offline BRouter (needs downloaded routing data).
         DebugLog.w(TAG) { "Online routing failed — trying offline (BRouter)" }
@@ -103,6 +113,7 @@ object Router {
             "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation,routes.legs.steps.distanceMeters," +
             "routes.travelAdvisory.speedReadingIntervals"
         return try {
+            com.example.opendash.data.ApiUsage.add(com.example.opendash.data.ApiUsage.GOOGLE_ROUTES)
             val conn = (URL(GOOGLE_ROUTES).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 12_000
@@ -242,6 +253,7 @@ object Router {
             (mode.mapboxExclude?.let { "&exclude=$it" } ?: "") +
             "&access_token=${URLEncoder.encode(token, "UTF-8")}"
         return try {
+            com.example.opendash.data.ApiUsage.add(com.example.opendash.data.ApiUsage.MAPBOX)
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 setRequestProperty("User-Agent", UA)
                 connectTimeout = 10_000
@@ -271,7 +283,7 @@ object Router {
 
     private fun parseMapboxRoutes(json: String): List<Route> {
         val root = JSONObject(json)
-        if (root.optString("code") != "Ok") {
+        if (!root.optString("code").equals("Ok", ignoreCase = true)) {
             DebugLog.w(TAG) { "Mapbox code=${root.optString("code")}" }
             return emptyList()
         }
