@@ -37,6 +37,7 @@ import com.example.opendash.util.DebugLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 
 enum class ConnStage { OFFLINE, WIFI, AUTH, STREAMING, ERROR }
@@ -125,6 +126,13 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
 
     private var encoder: DashEncoder? = null
     private var streamJob: Job? = null
+
+    // ── Android Auto mode (all of it lives in com.example.opendash.aa) ──
+    @Volatile private var aa: com.example.opendash.aa.AaController? = null
+    private var aaStateJob: Job? = null
+    private val _aaState = MutableStateFlow<com.example.opendash.aa.AaController.State?>(null)
+    /** Android Auto connection state while the dash runs in Android Auto mode; null otherwise. */
+    val androidAutoState = _aaState.asStateFlow()
     private var mediaObserveJob: Job? = null
     private var lastTrackTitle: String? = null
     @Volatile private var showMediaOverlayUntilMs = 0L
@@ -286,6 +294,16 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         com.example.opendash.data.ApiKeys.init(app)
         com.example.opendash.data.GroupRide.init(app)
         com.example.opendash.data.DashFirmware.init(app)
+        com.example.opendash.aa.AaSettings.init(app)
+        // Streaming mode switched while the dash is live: swap what feeds the video.
+        viewModelScope.launch {
+            com.example.opendash.aa.AaSettings.mode.drop(1).collect {
+                if (session.state.value == DashState.STREAMING) {
+                    teardown()
+                    startStreamContent()
+                }
+            }
+        }
         if (MediaInfoProvider.isAccessGranted(app)) {
             mediaInfo.start()
         }
@@ -417,6 +435,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val label = when {
                 // 1. Active/incoming call is modal: only accept (left) / reject (right) work.
                 call != null -> handleCallButton(code, call)
+                // Android Auto mode: the joystick drives Android Auto (aa/AaController).
+                aa != null -> decodeDir(code)?.let { aa?.onJoystick(it.toAa()) } ?: "code 0x${code.toString(16).uppercase()}"
                 // 2. No destination/route → dash shows wallpaper; joystick cycles it.
                 isIdleWallpaperMode() -> handleWallpaperButton(code)
                 // 3. Map projection → NORMAL / MUSIC two-mode state machine.
@@ -1028,6 +1048,12 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startStream() {
+        session.startStreaming()
+        startStreamContent()
+    }
+
+    /** What feeds the dash's video: OpenDash's own map (legacy) or Android Auto. */
+    private fun startStreamContent() {
         val packetizer = RtpPacketizer { rtpPkt -> session.sendRtp(rtpPkt) }
         val nalProc    = NalProcessor()
         val onEncoded: (ByteArray, Boolean) -> Unit = { annexB, _ ->
@@ -1043,6 +1069,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(frameCount = it.frameCount + 1) }
         }
         onEncodedCb = onEncoded
+        if (com.example.opendash.aa.AaSettings.mode.value == com.example.opendash.aa.StreamMode.ANDROID_AUTO) {
+            startAndroidAutoStream(onEncoded)
+            return
+        }
         lastOnlineAt = System.currentTimeMillis(); lastOfflineAt = 0L
         buildEncoder(com.example.opendash.data.NavSettings.mapLibreDash())
         framesSent.set(0)
@@ -1052,7 +1082,6 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         // Fresh camera so it snaps to the first fix instead of gliding from a stale spot.
         camInit = false; lastTickNs = 0L; lastFixTime = 0L
 
-        session.startStreaming()
         startMediaForwarding()
         startVideoWatchdog()
         location.location.value?.let { tiles.prefetch(it.latitude, it.longitude) }
@@ -1150,6 +1179,44 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 delay(1000L / fps)
             }
         }
+    }
+
+    private fun startAndroidAutoStream(onEncoded: (ByteArray, Boolean) -> Unit) {
+        val c = com.example.opendash.aa.AaController(getApplication(), onEncoded) {
+            when (com.example.opendash.data.NavSettings.mapMode.value) {
+                1 -> false
+                2 -> true
+                else -> location.location.value.let { com.example.opendash.data.NavSettings.isNight(it?.latitude, it?.longitude) }
+            }
+        }
+        aa = c
+        if (c.options.keepJoystickAlive) session.idleGlyph = 9   // "continue" arrow
+        framesSent.set(0)
+        startMediaForwarding()
+        aaStateJob = viewModelScope.launch { c.state.collect { _aaState.value = it } }
+        c.start()
+    }
+
+    /** Re-applies Android Auto settings now (restarts its session) if the dash is live. */
+    fun restartAndroidAuto() {
+        if (session.state.value != DashState.STREAMING) return
+        if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
+        teardown()
+        startStreamContent()
+    }
+
+    /** Saves Android Auto's latest full frame (Settings → Android Auto → Save frame). */
+    fun captureAndroidAutoFrame(done: (String?) -> Unit) {
+        val c = aa ?: return done(null)
+        c.captureFrame { f -> viewModelScope.launch(Dispatchers.Main) { done(f?.absolutePath) } }
+    }
+
+    private fun JoyDir.toAa(): com.example.opendash.aa.AaJoy = when (this) {
+        JoyDir.UP -> com.example.opendash.aa.AaJoy.UP
+        JoyDir.DOWN -> com.example.opendash.aa.AaJoy.DOWN
+        JoyDir.LEFT -> com.example.opendash.aa.AaJoy.LEFT
+        JoyDir.RIGHT -> com.example.opendash.aa.AaJoy.RIGHT
+        JoyDir.PRESS -> com.example.opendash.aa.AaJoy.PRESS
     }
 
     /** Compute nav state, push nav-info to the dash, and redraw the frame only if it changed. */
@@ -2066,6 +2133,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun teardown() {
+        aaStateJob?.cancel(); aaStateJob = null
+        aa?.stop(); aa = null; _aaState.value = null
+        videoWatchdog?.cancel()
+        session.idleGlyph = com.example.opendash.dash.protocol.DashCommands.GLYPH_NONE
         streamJob?.cancel(); streamJob = null
         stopMediaForwarding()
         mlRenderer?.release(); mlRenderer = null

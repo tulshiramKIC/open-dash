@@ -32,6 +32,26 @@ Royal Enfield, Eicher Motors, or any related entity.
 No Royal Enfield source code, proprietary assets, private API keys,
 certificates, logos, or confidential material should be included in this repository.
 
+Android Auto mode (app/src/main/java/com/example/opendash/aa/):
+
+Pb.kt, AaTransport.kt, AaSession.kt and AaVideoPipeline.kt are adapted from
+WayFindR Dash Bridge
+Copyright (c) 2026 Rebellion
+https://github.com/1857rebels/WayFindR-Dash-Bridge
+Licensed under the MIT License.
+
+AaTransport.kt carries the generic Android Auto head unit certificate and key
+that open-source head units use (published in openDsh aasdk,
+https://github.com/openDsh/aasdk, src/Messenger/Cryptor.cpp, GPL-3.0), as
+WayFindR Dash Bridge does. Review this before redistributing builds.
+
+Android Auto protocol field numbers (VideoConfig field 11 / UiConfig, insets,
+relative input, session configuration) were taken from the documentation of
+open-android-auto, https://github.com/mrmees/open-android-auto (GPL-3.0).
+No source code from that project is included.
+
+Android Auto is a trademark of Google LLC. OpenDash is not affiliated with Google.
+
 Third-party design assets:
 
 Phosphor Icons (Light weight), path data embedded in OpenDashIcons.kt

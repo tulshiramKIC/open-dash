@@ -72,6 +72,9 @@ class DashSession(private val scope: CoroutineScope) {
     /** Draw the dash's own turn circle too? Off by default: the turn is drawn in our video,
      *  and dash-nav found the native glyph duplicates/goes stale. */
     @Volatile var dashTurnCircle = false
+    /** Turn-circle glyph while not navigating. Android Auto mode sets a "continue" arrow here:
+     *  the dash only sends map-mode joystick presses while the circle shows a symbol. */
+    @Volatile var idleGlyph = DashCommands.GLYPH_NONE
 
     /** While navigating, keep the gold band for the road name (true) instead of the dash's
      *  music widget, which would take it over (false). */
@@ -122,7 +125,7 @@ class DashSession(private val scope: CoroutineScope) {
     private fun liveRouteCard(projectionOn: Boolean): ByteArray = when {
         // Idle (wallpaper / free roam): the card is still required — the dash drops
         // projection without it — but blank: no title, no glyph, 0 km.
-        !navChromeEnabled -> DashCommands.routeCard("", projectionOn, maneuver = DashCommands.GLYPH_NONE, totalDist = 0)
+        !navChromeEnabled -> DashCommands.routeCard("", projectionOn, maneuver = idleGlyph, totalDist = 0)
         navActive -> DashCommands.routeCard(
             destinationName, projectionOn,
             maneuver = if (dashTurnCircle) navManeuver else DashCommands.GLYPH_NONE,

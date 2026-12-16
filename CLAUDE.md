@@ -100,6 +100,7 @@ is isolated:
 
 - `@docs/HLD-LLD.md` — full architecture (high- and low-level design).
 - `@docs/design/` — UI prototype and screen specs (from Claude Design).
+- `@docs/android-auto-mode.md` — Android Auto streaming mode (code in `aa/`), separate from the legacy map streaming.
 
 ## Recent Feature Updates & UI Polish
 

@@ -1,0 +1,90 @@
+package com.example.opendash.aa
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AaLayoutTest {
+    private val dome = DashDome()
+
+    private fun cornersInside(r: AaRectF) =
+        listOf(r.x to r.y, r.right to r.y, r.x to r.bottom, r.right to r.bottom).all { (x, y) -> dome.contains(x, y) }
+
+    @Test fun domeUsesDashAspectAndCropsMargins() {
+        val g = AaLayout.dome(110)
+        assertEquals(0, g.marginWidth)
+        assertEquals(24, g.marginHeight)
+        assertEquals(AaInsets(12, 12, 0, 0), g.margins)
+        assertEquals(AaRect(0, 12, 800, 456), g.crop)
+        assertEquals(AaRect(0, 0, 526, 300), g.dst)
+        assertEquals(800, g.uiWidth); assertEquals(456, g.uiHeight)
+        assertTrue(g.sendUiConfig)
+        assertFalse(g.blurFill)
+    }
+
+    @Test fun wideSafeAreaMatchesTheWorkedNumbers() {
+        val g = AaLayout.dome(110, AaSafeShape.WIDE)
+        // Safe area x 60–466, y 104–294 on the dash → about 159, 10, 92, 92 in Android Auto px.
+        assertEquals(AaInsets(159, 10, 92, 92), g.contentInsets)
+        assertTrue(cornersInside(g.safeDash!!))
+    }
+
+    @Test fun everySafeAreaStaysInsideTheDome() {
+        for (shape in AaSafeShape.entries) for (top in listOf(40, 80, 104, 140, 200)) for (reserve in listOf(0, AaLayout.DOCK_RESERVE)) {
+            val r = AaLayout.dome(110, shape, top, reserve).safeDash!!
+            assertTrue("$shape top=$top reserve=$reserve $r", cornersInside(r))
+            assertTrue(r.x >= 0f && r.right <= AaLayout.DASH_W && r.y >= 0f && r.bottom <= AaLayout.DASH_H)
+        }
+    }
+
+    @Test fun squareIsNarrowerAndCapped() {
+        val wide = AaLayout.dome(110, AaSafeShape.WIDE, 80).safeDash!!
+        val square = AaLayout.dome(110, AaSafeShape.SQUARE, 80).safeDash!!
+        assertTrue(square.w < wide.w)
+        assertTrue(square.w / square.h <= AaLayout.SQUARE_ASPECT + 1e-3f)
+        assertEquals(wide.x + wide.w / 2, square.x + square.w / 2, 0.01f)   // still centred
+    }
+
+    @Test fun dockReserveRaisesTheBottomInset() {
+        val plain = AaLayout.dome(110).contentInsets
+        val docked = AaLayout.dome(110, reserveBottom = AaLayout.DOCK_RESERVE).contentInsets
+        assertTrue(docked.bottom > plain.bottom + 50)
+    }
+
+    @Test fun dashPointsMapToTheFrame() {
+        val g = AaLayout.dome(110)
+        assertEquals(0 to 12, g.dashToFrame(0f, 0f))
+        assertEquals(800 to 468, g.dashToFrame(526f, 300f))
+        assertEquals(0 to 0, g.frameToTouch(0, 12))
+    }
+
+    @Test fun classicKeepsWayfindrsProvenSetup() {
+        val g = AaLayout.classic(leftSeat = true)
+        assertEquals(240, g.marginWidth); assertEquals(180, g.marginHeight)
+        assertEquals(560, g.uiWidth); assertEquals(300, g.uiHeight)
+        assertFalse(g.sendUiConfig)
+        assertTrue(g.blurFill)
+        assertEquals(56 to 0, g.frameToTouch(176, 90))
+        assertNull(g.dashToFrame(0f, 0f))           // outside the placed map
+        assertNotNull(g.dashToFrame(263f, 150f))
+    }
+
+    @Test fun bottomRailDensityCrossesTheBreakpoint() {
+        val g = AaLayout.dome(110)
+        val dpi = AaLayout.bottomRailDpi(g)
+        assertTrue(AaLayout.widthDp(AaLayout.dome(dpi)) < 450f)
+        assertTrue(AaLayout.widthDp(AaLayout.dome(dpi - 2)) >= 450f)
+    }
+
+    @Test fun zoomPointsParseAndFallBack() {
+        assertEquals(204 to 313, AaOptions.parsePoint(" 204, 313 "))
+        assertNull(AaOptions.parsePoint("900,10"))
+        assertNull(AaOptions.parsePoint("abc"))
+        assertNull(AaOptions(layout = AaLayoutMode.DOME).zoomPoints())
+        assertEquals(AaLayout.classicZoom(true), AaOptions(layout = AaLayoutMode.CLASSIC).zoomPoints())
+        assertEquals((10 to 20) to (30 to 40), AaOptions(zoomIn = "10,20", zoomOut = "30,40").zoomPoints())
+    }
+}

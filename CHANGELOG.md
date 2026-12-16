@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased: Android Auto mode (branch android-auto-integration)
+
+- New launch screen: choose OpenDash map (the existing streaming) or Android Auto each time the app opens, with "Remember my choice". Switch later in Settings → Streaming mode.
+- Android Auto mode (all code in `aa/`): runs a head unit against the phone's own Android Auto (head unit server), fits its video to the round dash and streams it over the existing dash link.
+- Full-dome layout: the phone renders the dash's own 526:300 shape, and VideoConfig field 11 (margins + content insets) keeps Android Auto's cards and buttons inside the visible circle while the map fills it. Classic layout (WayFindR's tested crop) kept as a fallback.
+- OpenDash status strip (clock, battery) and floating dock (Maps, Music, Play/pause, Phone, Voice) drawn over the dome; joystick drives the dock, zoom (button taps or rotary wheel).
+- Legacy OpenDash map streaming is unchanged when OpenDash map mode is selected.
+
 ## 1.3.1
 
 - Added a currency selector in Settings for expense display and exports.

@@ -200,6 +200,9 @@ fun SettingsScreen(
             RoundIcon(OpenDashIcons.Help, "Help") { page = MorePage.HELP }
         }
 
+        // ── Streaming mode: OpenDash map or Android Auto (AndroidAutoSettings.kt) ──
+        AndroidAutoSettingsSection(dashViewModel)
+
         // ── On the dash ──
         Section("On the dash")
         var showSetup by remember { mutableStateOf(false) }

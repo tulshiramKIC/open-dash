@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.activity.SystemBarStyle
 import com.example.opendash.data.SyncRepository
 import com.example.opendash.ui.navigation.AppNavigation
@@ -39,11 +41,26 @@ class MainActivity : ComponentActivity() {
             )
         }.start()
 
+        com.example.opendash.aa.AaSettings.init(applicationContext)
         handleIntent(intent)
         setContent {
             OpenDashTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    AppNavigation(routeViewModel = routeViewModel)
+                    // On open: OpenDash map (legacy streaming) or Android Auto, unless remembered.
+                    var choosing by androidx.compose.runtime.saveable.rememberSaveable {
+                        androidx.compose.runtime.mutableStateOf(com.example.opendash.aa.AaSettings.askOnLaunch.value)
+                    }
+                    if (choosing) {
+                        com.example.opendash.ui.screens.ModeChooserScreen(
+                            current = com.example.opendash.aa.AaSettings.mode.value,
+                        ) { mode, remember ->
+                            com.example.opendash.aa.AaSettings.setMode(mode)
+                            if (remember) com.example.opendash.aa.AaSettings.setAskOnLaunch(false)
+                            choosing = false
+                        }
+                    } else {
+                        AppNavigation(routeViewModel = routeViewModel)
+                    }
                 }
             }
         }

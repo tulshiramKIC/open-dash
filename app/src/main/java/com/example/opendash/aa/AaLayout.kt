@@ -1,0 +1,199 @@
+package com.example.opendash.aa
+
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/** Insets top / bottom / left / right in Android Auto pixels (the proto's VideoInsets order). */
+data class AaInsets(val top: Int, val bottom: Int, val left: Int, val right: Int) {
+    companion object { val ZERO = AaInsets(0, 0, 0, 0) }
+}
+
+data class AaRect(val x: Int, val y: Int, val w: Int, val h: Int)
+data class AaRectF(val x: Float, val y: Float, val w: Float, val h: Float) {
+    val right get() = x + w
+    val bottom get() = y + h
+}
+
+/** DOME = map over the whole visible dome, controls kept in a safe area (field 11).
+ *  CLASSIC = WayFindR's measured crop of the 560x300 UI with a blurred fill (proven fallback). */
+enum class AaLayoutMode { DOME, CLASSIC }
+
+/** WIDE = biggest safe area (Android Auto likely keeps a side rail).
+ *  SQUARE = narrower, taller safe area (to try for a bottom dock). */
+enum class AaSafeShape { WIDE, SQUARE }
+
+/** The dash's visible circle inside its 526x300 video frame (WayFindR's measurement, fw 11.63). */
+data class DashDome(
+    val cx: Float = 263f,
+    val cy: Float = 257f,
+    val r: Float = 259f,
+    /** Keep controls this far inside the visible edge. */
+    val border: Float = 6f,
+) {
+    fun halfWidthAt(y: Float): Float {
+        val dy = y - cy
+        val v = r * r - dy * dy
+        return if (v <= 0f) 0f else sqrt(v)
+    }
+
+    fun contains(x: Float, y: Float): Boolean {
+        val dx = x - cx; val dy = y - cy
+        return dx * dx + dy * dy <= r * r
+    }
+}
+
+/**
+ * Everything the head unit tells Android Auto about the screen, and how the decoded
+ * 800x480 picture is placed on the dash's 526x300 frame.
+ */
+data class AaGeometry(
+    val mode: AaLayoutMode,
+    val dpi: Int,
+    /** Legacy VideoConfig fields 3/4: total margin width/height, split evenly by the phone. */
+    val marginWidth: Int,
+    val marginHeight: Int,
+    /** UiConfig.margins (field 11.1): where the phone draws nothing. */
+    val margins: AaInsets,
+    /** UiConfig.content_insets (11.2) and stable_content_insets (11.3), relative to the UI area. */
+    val contentInsets: AaInsets,
+    /** Send VideoConfig field 11 at all (CLASSIC keeps WayFindR's proven setup without it). */
+    val sendUiConfig: Boolean,
+    /** Part of the 800x480 frame sent to the dash. */
+    val crop: AaRect,
+    /** Where [crop] lands in the 526x300 dash frame. */
+    val dst: AaRect,
+    /** Fill the rest of the frame with a blurred copy of the crop (CLASSIC). */
+    val blurFill: Boolean,
+    /** Safe area in dash pixels (DOME only), for drawing and tests. */
+    val safeDash: AaRectF?,
+) {
+    /** Android Auto's UI (and touch) area inside the 800x480 frame. */
+    val uiLeft get() = margins.left
+    val uiTop get() = margins.top
+    val uiWidth get() = AaLayout.SRC_W - marginWidth
+    val uiHeight get() = AaLayout.SRC_H - marginHeight
+
+    /** A point of the 800x480 frame → touch coordinates (which start at the UI area). */
+    fun frameToTouch(x: Int, y: Int): Pair<Int, Int> =
+        (x - uiLeft).coerceIn(0, uiWidth - 1) to (y - uiTop).coerceIn(0, uiHeight - 1)
+
+    /** A point on the dash (526x300) → the 800x480 frame, or null if it is outside the map crop. */
+    fun dashToFrame(x: Float, y: Float): Pair<Int, Int>? {
+        if (x < dst.x || y < dst.y || x > dst.x + dst.w || y > dst.y + dst.h) return null
+        val fx = crop.x + (x - dst.x) * crop.w / dst.w
+        val fy = crop.y + (y - dst.y) * crop.h / dst.h
+        return fx.roundToInt() to fy.roundToInt()
+    }
+}
+
+object AaLayout {
+    const val SRC_W = 800
+    const val SRC_H = 480
+    const val DASH_W = 526
+    const val DASH_H = 300
+
+    /** Width/height cap of the SQUARE safe area. */
+    const val SQUARE_ASPECT = 1.43f
+    const val DEFAULT_TOP_WIDE = 104
+    const val DEFAULT_TOP_SQUARE = 80
+    /** Room kept free at the bottom of the dome for OpenDash's own dock (dash px). */
+    const val DOCK_RESERVE = 36
+
+    /**
+     * Largest axis-aligned rectangle (dash px) whose top edge is [topY] and that stays inside
+     * the visible dome, [reserveBottom] px above the frame's bottom edge.
+     */
+    fun safeRect(dome: DashDome, shape: AaSafeShape, topY: Float, reserveBottom: Float = 0f): AaRectF {
+        val bottom = DASH_H - dome.border - reserveBottom
+        val top = topY.coerceIn(dome.border, bottom - 40f)
+        // The narrowest row is the one farthest from the circle's centre: one of the two edges.
+        val half = min(dome.halfWidthAt(top), dome.halfWidthAt(bottom)) - dome.border
+        var left = max(dome.cx - half, dome.border)
+        val right = min(dome.cx + half, DASH_W - dome.border)
+        var w = right - left
+        val h = bottom - top
+        if (shape == AaSafeShape.SQUARE) {
+            val maxW = h * SQUARE_ASPECT
+            if (w > maxW) { left += (w - maxW) / 2f; w = maxW }
+        }
+        return AaRectF(left, top, w, h)
+    }
+
+    /**
+     * Full-dome layout: the phone renders 800 x 456 (the dash's own 526:300 shape, 12 px margins
+     * top and bottom), the map fills it edge to edge, and content insets keep Android Auto's
+     * cards and buttons inside the part of the dome the dash actually shows.
+     */
+    fun dome(
+        dpi: Int,
+        shape: AaSafeShape = AaSafeShape.WIDE,
+        topY: Int = if (shape == AaSafeShape.WIDE) DEFAULT_TOP_WIDE else DEFAULT_TOP_SQUARE,
+        reserveBottom: Int = 0,
+        dome: DashDome = DashDome(),
+    ): AaGeometry {
+        val uiH = (SRC_W * DASH_H / DASH_W.toFloat()).roundToInt()   // 456
+        val marginH = SRC_H - uiH                                     // 24
+        val mTop = marginH / 2
+        val mBottom = marginH - mTop
+        val s = SRC_W / DASH_W.toFloat()                              // dash px → AA px
+        val safe = safeRect(dome, shape, topY.toFloat(), reserveBottom.toFloat())
+        fun px(v: Float) = ceil(v * s - 1e-3f).toInt().coerceAtLeast(0)
+        val content = AaInsets(
+            top = px(safe.y),
+            bottom = px(DASH_H - safe.bottom),
+            left = px(safe.x),
+            right = px(DASH_W - safe.right),
+        )
+        return AaGeometry(
+            mode = AaLayoutMode.DOME,
+            dpi = dpi,
+            marginWidth = 0,
+            marginHeight = marginH,
+            margins = AaInsets(mTop, mBottom, 0, 0),
+            contentInsets = content,
+            sendUiConfig = true,
+            crop = AaRect(0, mTop, SRC_W, uiH),
+            dst = AaRect(0, 0, DASH_W, DASH_H),
+            blurFill = false,
+            safeDash = safe,
+        )
+    }
+
+    /**
+     * WayFindR Dash Bridge's layout, measured on the bike (DPI 110, margins 240x180): the map and
+     * its button column beside Android Auto's side bar, placed in the circle over a blurred copy.
+     */
+    fun classic(leftSeat: Boolean): AaGeometry {
+        val crop = if (leftSeat) AaRect(176, 90, 504, 300) else AaRect(120, 90, 500, 300)
+        val k = if (leftSeat) 0.876f else 0.846f
+        val mx = if (leftSeat) 87 else 100
+        val my = if (leftSeat) 41 else 49
+        return AaGeometry(
+            mode = AaLayoutMode.CLASSIC,
+            dpi = 110,
+            marginWidth = 240,
+            marginHeight = 180,
+            margins = AaInsets(90, 90, 120, 120),
+            contentInsets = AaInsets.ZERO,
+            sendUiConfig = false,
+            crop = crop,
+            dst = AaRect(mx, my, (crop.w * k).toInt(), (crop.h * k).toInt()),
+            blurFill = true,
+            safeDash = null,
+        )
+    }
+
+    /** WayFindR's measured Maps zoom buttons for [classic] (800x480 frame px). */
+    fun classicZoom(leftSeat: Boolean): Pair<Pair<Int, Int>, Pair<Int, Int>> =
+        if (leftSeat) (204 to 313) to (204 to 357) else (596 to 313) to (596 to 357)
+
+    /** Android density width in dp the phone will lay out (rail turns horizontal below ~450 dp). */
+    fun widthDp(g: AaGeometry): Float = g.uiWidth * 160f / g.dpi
+
+    /** Smallest DPI at which Android Auto should switch to a horizontal (bottom) rail. */
+    fun bottomRailDpi(g: AaGeometry, breakpointDp: Int = 450): Int =
+        ceil(g.uiWidth * 160.0 / breakpointDp).toInt() + 1
+}
