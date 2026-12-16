@@ -137,17 +137,40 @@ class AaSession(
     @Volatile var connected = false
         private set
 
+    /** Android Auto answered the version request (the server is alive and talking to us). */
+    @Volatile var answered = false
+        private set
+
     /** Connects and runs the session until the phone ends it or the socket drops. */
-    fun run() {
-        val socket = Socket()
+    /**
+     * Runs the session until the phone ends it or the socket drops. With [accepted] null it dials
+     * Android Auto's head unit server; otherwise Android Auto has already called in (self mode).
+     */
+    fun run(accepted: Socket? = null) {
+        val socket = accepted ?: Socket().apply {
+            connect(InetSocketAddress("127.0.0.1", options.husPort), 3000)
+        }
         socket.tcpNoDelay = true
-        socket.connect(InetSocketAddress("127.0.0.1", options.husPort), 3000)
         val t = AaTransport(socket)
         transport = t
-        DebugLog.i(TAG) { "connected to the head unit server on port ${options.husPort}" }
-        log("Connected to the head unit server (port ${options.husPort}), setup level $compat")
+        // Give the server a moment and drop anything left over before the version request (as REau does).
+        Thread.sleep(500)
+        runCatching {
+            socket.soTimeout = 50
+            val inp = socket.getInputStream(); val buf = ByteArray(4096); var drained = 0
+            while (true) { val n = try { inp.read(buf) } catch (_: java.net.SocketTimeoutException) { -1 }; if (n <= 0) break; drained += n }
+            if (drained > 0) log("Dropped $drained stale bytes before the version request")
+        }
+        socket.soTimeout = 0
+        DebugLog.i(TAG) { "connected (${if (accepted != null) "self mode" else "head unit server"})" }
+        log(if (accepted != null) "Android Auto called in (self mode), setup level $compat"
+            else "Connected to the head unit server (port ${options.husPort}), setup level $compat")
         try {
-            t.send(CH_CONTROL, VERSION_REQUEST, byteArrayOf(0, 1, 0, 1), encrypt = false)
+            // Protocol 1.2, as REau asks (1.1, WayFindR's, went unanswered on newer Android Auto).
+            // Sent once only: a repeated request can leave the server answering nobody until it is
+            // restarted (open-headunit, Android Auto 18.0).
+            t.send(CH_CONTROL, VERSION_REQUEST, byteArrayOf(0, 1, 0, 2), encrypt = false)
+            log("Asked Android Auto for protocol 1.2")
             while (true) handle(t.receive())
         } finally {
             connected = false
@@ -234,6 +257,7 @@ class AaSession(
                 val major = ((d[o].toInt() and 0xFF) shl 8) or (d[o + 1].toInt() and 0xFF)
                 val minor = ((d[o + 2].toInt() and 0xFF) shl 8) or (d[o + 3].toInt() and 0xFF)
                 val mismatch = m.size >= 6 && d[o + 4].toInt() != 0
+                answered = true
                 DebugLog.i(TAG) { "phone protocol $major.$minor${if (mismatch) " (MISMATCH)" else ""}" }
                 log("Android Auto protocol $major.$minor${if (mismatch) " — version mismatch" else ""}")
                 if (mismatch) throw IllegalStateException("protocol version mismatch")

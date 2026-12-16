@@ -81,7 +81,7 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 // Live Android Auto picture as the dash gets it, even before the dash connects.
                 val f = frame
                 if (f != null && aaState != null) Image(f.asImageBitmap(), "What the dash shows", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                else Text(if (hus) "Starting Android Auto…" else "Head unit server is off", color = Color(0xFF9AA3AD),
+                else Text("Starting Android Auto…", color = Color(0xFF9AA3AD),
                     modifier = Modifier.align(Alignment.Center))
             }
             ui.speedKmh?.let {
@@ -94,13 +94,26 @@ internal fun AaDashScreen(vm: DashViewModel) {
         AaCard {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Line("Dash", dashText(ui.stage, ui.errorMessage), if (dashOn) AaOk else if (dashBusy) AaBusy else null)
-                Line("Head unit server", if (hus) "Running" else "Off", if (hus) AaOk else null)
+                Line("Head unit server", if (hus) "Running" else if (needsServer()) "Off" else "Off (self mode used)", if (hus) AaOk else null)
                 Line("Android Auto", aaText(hus, aaState), if (aaState?.status == AaController.Status.RUNNING) AaOk else null)
                 ui.lastButton?.let { Line("Joystick", it, null) }
-                if (hus && aaState?.status == AaController.Status.WAITING) Text(AA_BUSY_HINT,
+                val restricted = androidx.compose.runtime.remember(aaState, hus) {
+                    com.example.opendash.aa.AaHeadUnitServer.isBatteryRestricted(context)
+                }
+                if (restricted) {
+                    Text("Android Auto's battery use is restricted, so Android freezes it and it stops answering OpenDash. Set it to Unrestricted.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 6.dp))
+                    FilledTonalButton(onClick = {
+                        com.example.opendash.aa.AaHeadUnitServer.openAndroidAutoAppInfo(context)
+                        android.widget.Toast.makeText(context, "Battery → Unrestricted", android.widget.Toast.LENGTH_LONG).show()
+                    }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Fix: Android Auto battery → Unrestricted") }
+                }
+                if (hus && aaState?.status == AaController.Status.WAITING) Text(
+                    if (aaState?.message == "server silent") AA_SILENT_HINT else AA_BUSY_HINT,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp))
-                if (!hus) FilledTonalButton(onClick = { startHeadUnitServer(context) },
+                if (!hus && needsServer()) FilledTonalButton(onClick = { startHeadUnitServer(context) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp)); Text("Start head unit server")
                 }

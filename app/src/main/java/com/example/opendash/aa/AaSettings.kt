@@ -28,6 +28,8 @@ data class AaOptions(
     /** maps | media | none: app opened full screen once the video starts. */
     val launch: String = "maps",
     val husPort: Int = 5277,
+    /** auto | server | self: how to reach Android Auto (see AaController.loop). */
+    val connection: String = "auto",
     val fps: Int = 4,
     val bitrate: Int = 200_000,
     /** Keep a "continue" glyph in the dash's turn circle when not navigating: the dash only
@@ -101,6 +103,7 @@ object AaSettings {
             dock = runCatching { DockMode.valueOf(p.getString("dock", null)!!) }.getOrDefault(d.dock),
             launch = p.getString("launch", d.launch) ?: d.launch,
             husPort = p.getInt("hus_port", d.husPort),
+            connection = p.getString("connection", d.connection) ?: d.connection,
             fps = p.getInt("fps", d.fps),
             bitrate = p.getInt("bitrate", d.bitrate),
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
@@ -112,6 +115,10 @@ object AaSettings {
     /** Setup level Android Auto last accepted (see AaSession.compat). */
     fun workingCompat(): Int = prefs?.getInt("compat_level", 0)?.coerceIn(0, 2) ?: 0
     fun setWorkingCompat(level: Int) { prefs?.edit()?.putInt("compat_level", level)?.apply() }
+
+    /** How Android Auto was last reached with video: "server" or "self". */
+    fun workingMethod(): String = prefs?.getString("connect_method", "server") ?: "server"
+    fun setWorkingMethod(m: String) { prefs?.edit()?.putString("connect_method", m)?.apply() }
 
     fun setMode(m: StreamMode) {
         _mode.value = m
@@ -130,7 +137,7 @@ object AaSettings {
             putString("layout", o.layout.name); putString("shape", o.shape.name)
             putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat)
             putInt("theme", o.theme); putBoolean("own_status", o.ownStatusStrip); putString("dock", o.dock.name)
-            putString("launch", o.launch); putInt("hus_port", o.husPort); putInt("fps", o.fps)
+            putString("launch", o.launch); putInt("hus_port", o.husPort); putString("connection", o.connection); putInt("fps", o.fps)
             putInt("bitrate", o.bitrate); putBoolean("keep_joystick", o.keepJoystickAlive)
             putString("zoom_in", o.zoomIn); putString("zoom_out", o.zoomOut)
         }?.apply()

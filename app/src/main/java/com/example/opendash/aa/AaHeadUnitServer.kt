@@ -26,6 +26,23 @@ object AaHeadUnitServer {
         }.getOrDefault(false)
     }
 
+    /** Android Auto's battery use is optimized/restricted: Android then freezes its projection
+     *  process between sessions, and the server accepts a connection that nobody answers. */
+    fun isBatteryRestricted(context: Context): Boolean = runCatching {
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        isAndroidAutoInstalled(context) && pm != null && !pm.isIgnoringBatteryOptimizations(ANDROID_AUTO_PACKAGE)
+    }.getOrDefault(false)
+
+    /** Android's app info page for Android Auto (Battery → Unrestricted lives there). */
+    fun openAndroidAutoAppInfo(context: Context): Boolean = runCatching {
+        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$ANDROID_AUTO_PACKAGE"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
+    fun androidAutoVersion(context: Context): String? = runCatching {
+        context.packageManager.getPackageInfo(ANDROID_AUTO_PACKAGE, 0).versionName
+    }.getOrNull()
+
     fun isAndroidAutoInstalled(context: Context): Boolean =
         runCatching { context.packageManager.getPackageInfo(ANDROID_AUTO_PACKAGE, 0); true }.getOrDefault(false)
 

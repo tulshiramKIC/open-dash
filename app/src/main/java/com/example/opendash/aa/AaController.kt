@@ -107,6 +107,8 @@ class AaController(
         running = true
         DebugLog.i(TAG) { "Android Auto mode: ${geometry.mode}, insets ${geometry.contentInsets}, dpi ${geometry.dpi}" }
         pipeline.start()
+        note("Android Auto ${AaHeadUnitServer.androidAutoVersion(app) ?: "not installed"}" +
+            if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery restricted (Android may freeze it)" else ", battery unrestricted")
         worker = Thread(::loop, "aa-session").apply { isDaemon = true; start() }
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
         timers.scheduleWithFixedDelay(::refreshBattery, 0, 30, TimeUnit.SECONDS)
@@ -116,6 +118,7 @@ class AaController(
         if (!running) return
         running = false
         session?.close()
+        runCatching { selfServer?.close() }; selfServer = null
         worker?.interrupt()
         timers.shutdownNow()
         input.shutdownNow()
@@ -132,12 +135,27 @@ class AaController(
         pipeline.capture(file) { ok -> done(if (ok) file else null) }
     }
 
+    /** Self mode's listening socket, open while the loop needs it. */
+    @Volatile private var selfServer: java.net.ServerSocket? = null
+
+    private fun serverReachable(): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", options.husPort), 400) }; true
+    }.getOrDefault(false)
+
     private fun loop() {
         var backoff = 2_000L
         // Start at the setup level that last worked; step down after a session that ends before
         // any video (Android Auto refused something), back to 0 after 3 levels.
         var level = AaSettings.workingCompat()
         var refusedAtLevel = 0
+        var silentServer = 0
+        // How to reach Android Auto: "server" dials its head unit server, "self" has Android Auto
+        // call OpenDash (self mode), "auto" starts with what worked last and switches on failure.
+        var useSelf = when (options.connection) {
+            "self" -> true
+            "server" -> false
+            else -> AaSettings.workingMethod() == "self"
+        }
         // The decoder needs the compositor's surface, made on the GL thread at start.
         try {
             var waited = 0
@@ -146,9 +164,14 @@ class AaController(
         if (!pipeline.ready) DebugLog.w(TAG) { "video pipeline not ready after 5 s" }
         while (running) {
             _state.value = State(Status.CONNECTING)
+            if (options.connection == "auto" && !useSelf && !serverReachable()) {
+                note("Head unit server is off: using self mode (Android Auto calls OpenDash)")
+                useSelf = true
+            }
             geometry = if (level >= 2) AaLayout.classic(options.leftSeat) else options.geometry()
             var started = false
-            var reached = false   // the socket connected: the server is there
+            var reached = false   // Android Auto is on the line
+            val method = if (useSelf) "self" else "server"
             val s = AaSession(options, geometry, nowPlaying, night,
                 onVideo = { d, o, l -> pipeline.feed(d, o, l) },
                 onStarted = {
@@ -156,22 +179,55 @@ class AaController(
                     backoff = 2_000L
                     _state.value = State(Status.RUNNING)
                     AaSettings.setWorkingCompat(level)
+                    AaSettings.setWorkingMethod(method)
                 },
                 log = { reached = true; note(it) },
                 compat = level)
+
+            // Self mode: listen, ask Android Auto to call in, wait for it.
+            var accepted: java.net.Socket? = null
+            if (useSelf) {
+                try {
+                    val server = selfServer ?: AaSelfMode.listen().also { selfServer = it }
+                    note("Listening on 127.0.0.1:${AaSelfMode.PORT}, asking Android Auto to connect")
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { AaSelfMode.ask(app) { note(it) } }
+                    accepted = AaSelfMode.accept(server, 20_000)
+                    if (accepted == null) {
+                        note("Android Auto didn't connect in 20 s. Keep OpenDash open in front; is Android Auto set up on this phone?")
+                        _state.value = State(Status.WAITING, "no call-in")
+                        if (options.connection == "auto" && serverReachable()) { useSelf = false; note("Trying the head unit server instead") }
+                    }
+                } catch (e: Exception) {
+                    note("Self mode failed: ${e.message ?: e.javaClass.simpleName}")
+                    if (options.connection == "auto") useSelf = false
+                }
+                if (accepted == null) {
+                    if (!running) break
+                    try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
+                    backoff = (backoff * 2).coerceAtMost(10_000L)
+                    continue
+                }
+            }
+
             session = s
-            // Android Auto may also go silent instead of hanging up: give up after 15 s without video.
+            // Android Auto's first answer can take 6-9 s. No answer in 20 s: the server is stuck.
+            // Answered but no video in 20 s: it refused something in our setup.
             val watchdog = runCatching {
                 timers.schedule({
-                    if (!started && session === s) { note("No video within 15 s, closing"); s.close() }
-                }, 15, TimeUnit.SECONDS)
+                    if (!started && session === s) {
+                        note(if (s.answered) "No video within 20 s, closing"
+                             else "Android Auto didn't answer in 20 s")
+                        s.close()
+                    }
+                }, 20, TimeUnit.SECONDS)
             }.getOrNull()
             try {
                 pipeline.startDecoder()
-                s.run()
+                s.run(accepted)
             } catch (e: java.net.ConnectException) {
-                if (running) note("Head unit server not reachable on port ${options.husPort}: start it in Android Auto")
+                if (running) note("Head unit server not reachable on port ${options.husPort}")
                 if (running) _state.value = State(Status.WAITING, "server off")
+                if (options.connection == "auto") useSelf = true
             } catch (e: Exception) {
                 if (running) note("Stopped: ${e.message ?: e.javaClass.simpleName}")
                 if (running) _state.value = State(Status.WAITING, e.message ?: "")
@@ -180,8 +236,29 @@ class AaController(
                 session = null
                 pipeline.stopDecoder()
             }
-            if (running && reached && !started) {
-                // Connected but no video: try a simpler setup next time.
+            if (s.answered) silentServer = 0
+            if (running && reached && !s.answered) {
+                // Connected but never answered. Through the head unit server this is Android
+                // freezing Android Auto (restricted battery) or a stuck server: in auto mode,
+                // switch to self mode; otherwise wake Android Auto by opening its screen (REau).
+                silentServer++
+                _state.value = State(Status.WAITING, "server silent")
+                if (AaHeadUnitServer.isBatteryRestricted(app))
+                    note("Android Auto's battery use is restricted, so Android freezes it. Set it to Unrestricted (Dash → Fix)")
+                if (!useSelf && options.connection == "auto") {
+                    note("Head unit server didn't answer: switching to self mode")
+                    useSelf = true
+                    backoff = 2_000L
+                } else if (silentServer <= 2) {
+                    runCatching { android.os.Handler(android.os.Looper.getMainLooper()).post { AaHeadUnitServer.openAndroidAutoSettings(app) } }
+                    note("Opened Android Auto to wake it, trying again in 4 s")
+                    backoff = 4_000L
+                } else {
+                    note("Still silent: in Android Auto, ⋮ → Stop head unit server, then Start it again.")
+                    backoff = 10_000L
+                }
+            } else if (running && reached && !started) {
+                // Answered but no video: try a simpler setup next time.
                 if (++refusedAtLevel >= 1) {
                     level = (level + 1) % 3
                     refusedAtLevel = 0
@@ -193,6 +270,7 @@ class AaController(
             try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
             backoff = (backoff * 2).coerceAtMost(10_000L)
         }
+        runCatching { selfServer?.close() }; selfServer = null
     }
 
     // ── Joystick ────────────────────────────────────────────────────────────────

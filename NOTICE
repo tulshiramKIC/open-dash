@@ -50,6 +50,10 @@ relative input, session configuration) were taken from the documentation of
 open-android-auto, https://github.com/mrmees/open-android-auto (GPL-3.0).
 No source code from that project is included.
 
+Self mode (AaSelfMode.kt) and the head unit server handling follow techniques documented by
+headunit-revived / open-headunit, open-rider-cfmoto and REau (all AGPL-3.0); OpenDash's
+implementation is its own and includes none of their code.
+
 Android Auto is a trademark of Google LLC. OpenDash is not affiliated with Google.
 
 Third-party design assets:

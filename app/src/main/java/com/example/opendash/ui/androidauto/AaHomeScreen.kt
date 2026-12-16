@@ -82,7 +82,7 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
             onConnect = {
                 when (conn) {
                     ConnectionState.Connected, ConnectionState.Searching -> onOpen(AaTab.DASH)
-                    ConnectionState.Offline -> { if (!hus) startHeadUnitServer(context); connect() }
+                    ConnectionState.Offline -> { if (!hus && needsServer()) startHeadUnitServer(context); connect() }
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -101,10 +101,10 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
                         hus -> AaBusy
                         else -> Color(0xFF8A8A90)
                     },
-                    onClick = if (hus) null else ({ startHeadUnitServer(context) }),
+                    onClick = if (hus || !needsServer()) null else ({ startHeadUnitServer(context) }),
                     modifier = Modifier,
                 )
-                if (!hus) StartServerChip { startHeadUnitServer(context) }
+                if (!hus && needsServer()) StartServerChip { startHeadUnitServer(context) }
             }
             ui.pendingPairingSsid?.let { ssid ->
                 Column(

@@ -80,12 +80,24 @@ internal fun dashText(stage: ConnStage, error: String?): String = when (stage) {
     ConnStage.OFFLINE -> "Off"
 }
 
+/** The head unit server is required only when the rider forces that connection method. */
+internal fun needsServer(): Boolean = com.example.opendash.aa.AaSettings.options.value.connection == "server"
+
 internal fun aaText(husRunning: Boolean, s: AaController.State?): String = when (s?.status) {
     AaController.Status.RUNNING -> "Connected"
-    AaController.Status.CONNECTING, AaController.Status.STARTING -> if (husRunning) "Connecting" else "Server off"
-    AaController.Status.WAITING -> if (husRunning) "Busy or refused" else "Server off"
-    else -> if (husRunning) "Server ready" else "Server off"
+    AaController.Status.CONNECTING, AaController.Status.STARTING -> "Connecting"
+    AaController.Status.WAITING -> when {
+        !husRunning && needsServer() -> "Server off"
+        s.message == "server silent" -> "Not answering"
+        s.message == "no call-in" -> "Waiting for Android Auto"
+        else -> "Retrying"
+    }
+    else -> if (husRunning || !needsServer()) "Ready" else "Server off"
 }
+
+/** Shown when the server accepts the connection but never answers. */
+internal const val AA_SILENT_HINT =
+    "Android Auto's head unit server isn't answering. In Android Auto: ⋮ → Stop head unit server, then Start head unit server again. OpenDash reconnects by itself."
 
 /** Shown when the server answers but Android Auto won't stay connected to OpenDash. */
 internal const val AA_BUSY_HINT =

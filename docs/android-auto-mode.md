@@ -40,6 +40,23 @@ The head unit server can't be started by another app (REau does the same): OpenD
 port 5277 and opens Android Auto's settings (`DefaultSettingsActivity`, falling back to its
 app-info page) so the rider taps ⋮ → Start head unit server.
 
+## Reaching Android Auto
+
+Two ways, chosen in Settings → Connection (Automatic by default):
+
+- **Self mode** (`aa/AaSelfMode.kt`): OpenDash listens on 127.0.0.1:5288 and asks Android Auto to
+  project there (its WirelessStartupActivity, the WirelessStartupReceiver broadcast, then the
+  START_WIRELESS_PROJECTION broadcast). Android Auto calls in; no developer mode or head unit
+  server needed. The technique is the one headunit-revived, open-rider-cfmoto and REau use;
+  OpenDash's code is its own (those projects are AGPL).
+- **Head unit server**: OpenDash dials 127.0.0.1:5277 (Android Auto's developer head unit server).
+  Version request 1.2, sent once (a repeat can wedge the server). If the server accepts but never
+  answers, Android has usually frozen Android Auto (battery restricted): Automatic switches to self
+  mode; otherwise OpenDash opens Android Auto's screen to wake it.
+
+Automatic remembers the method and setup level that last produced video. The Dash view's
+Connection log shows each step (Copy log / Retry now).
+
 ## How the round fit works (Full dome layout)
 
 1. The head unit asks for 800x480 with 12 px margins top and bottom, so Android Auto lays out
