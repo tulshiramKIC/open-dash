@@ -118,7 +118,7 @@ class AaController(
         if (!running) return
         running = false
         session?.close()
-        runCatching { selfServer?.close() }; selfServer = null
+        AaSelfMode.close(selfServer); selfServer = null
         worker?.interrupt()
         timers.shutdownNow()
         input.shutdownNow()
@@ -188,8 +188,10 @@ class AaController(
             var accepted: java.net.Socket? = null
             if (useSelf) {
                 try {
-                    val server = selfServer ?: AaSelfMode.listen().also { selfServer = it }
-                    note("Listening on 127.0.0.1:${AaSelfMode.PORT}, asking Android Auto to connect")
+                    val fresh = selfServer == null
+                    val server = selfServer ?: AaSelfMode.listen(app) { note(it) }.also { selfServer = it }
+                    note("Listening on port ${AaSelfMode.PORT}, asking Android Auto to connect")
+                    if (fresh) Thread.sleep(900)   // bound and announced before Android Auto is asked
                     android.os.Handler(android.os.Looper.getMainLooper()).post { AaSelfMode.ask(app) { note(it) } }
                     accepted = AaSelfMode.accept(server, 20_000)
                     if (accepted == null) {
@@ -268,7 +270,7 @@ class AaController(
             try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
             backoff = (backoff * 2).coerceAtMost(10_000L)
         }
-        runCatching { selfServer?.close() }; selfServer = null
+        AaSelfMode.close(selfServer); selfServer = null
     }
 
     // ── Joystick ────────────────────────────────────────────────────────────────

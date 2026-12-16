@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Parcelable
 import com.example.opendash.util.DebugLog
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -29,11 +28,49 @@ object AaSelfMode {
     private const val PKG = AaHeadUnitServer.ANDROID_AUTO_PACKAGE
     private const val TAG = "AaSelfMode"
 
-    /** Opens the listening socket on loopback only (nothing outside the phone can reach it). */
-    fun listen(): ServerSocket = ServerSocket().apply {
-        reuseAddress = true
-        bind(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), PORT))
+    /** The Android Auto mode's visible screen: Android lets Android Auto's startup screen be
+     *  opened from a foreground Activity, not from the app context (set by AndroidAutoApp). */
+    @Volatile var host: android.app.Activity? = null
+
+    private var nsd: android.net.nsd.NsdManager? = null
+    private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? = null
+
+    /** Opens the listening socket and announces it as an Android Auto wireless service. */
+    fun listen(context: Context, log: (String) -> Unit): ServerSocket {
+        val server = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(PORT))
+        }
+        runCatching {
+            val m = context.applicationContext.getSystemService(android.net.nsd.NsdManager::class.java) ?: return@runCatching
+            val l = object : android.net.nsd.NsdManager.RegistrationListener {
+                override fun onServiceRegistered(info: android.net.nsd.NsdServiceInfo) { log("Announced the Android Auto wireless service") }
+                override fun onRegistrationFailed(info: android.net.nsd.NsdServiceInfo, err: Int) { log("Service announcement failed ($err)") }
+                override fun onServiceUnregistered(info: android.net.nsd.NsdServiceInfo) {}
+                override fun onUnregistrationFailed(info: android.net.nsd.NsdServiceInfo, err: Int) {}
+            }
+            m.registerService(android.net.nsd.NsdServiceInfo().apply {
+                serviceName = "AAWireless"; serviceType = "_aawireless._tcp"; port = PORT
+            }, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, l)
+            nsd = m; nsdListener = l
+        }
+        return server
     }
+
+    /** Closes [server] and withdraws the service announcement. */
+    fun close(server: ServerSocket?) {
+        runCatching { server?.close() }
+        runCatching { nsdListener?.let { nsd?.unregisterService(it) } }
+        nsdListener = null; nsd = null
+    }
+
+    /** An empty WifiInfo with a placeholder network name, as Android Auto's wireless start expects one. */
+    private fun placeholderWifiInfo(): Parcelable? = runCatching {
+        val cls = Class.forName("android.net.wifi.WifiInfo")
+        val info = cls.getDeclaredConstructor().apply { isAccessible = true }.newInstance() as Parcelable
+        runCatching { cls.getDeclaredField("mSSID").apply { isAccessible = true }.set(info, "\"OpenDash\"") }
+        info
+    }.getOrNull()
 
     /** Waits up to [timeoutMs] for Android Auto to connect; null if it doesn't. */
     fun accept(server: ServerSocket, timeoutMs: Int): Socket? = try {
@@ -47,17 +84,20 @@ object AaSelfMode {
     fun ask(context: Context, log: (String) -> Unit) {
         val app = context.applicationContext
         val network = (app.getSystemService(ConnectivityManager::class.java)?.activeNetwork as? Parcelable)
+        val wifi = placeholderWifiInfo()
+        val starter: Context = host ?: app
 
-        // 1) The startup screen (older Android Auto); if it starts, that is enough.
+        // 1) The startup screen; from the visible screen if there is one. If it starts, that is enough.
         val opened = runCatching {
-            app.startActivity(Intent().setClassName(PKG, "com.google.android.apps.auto.wireless.setup.service.impl.WirelessStartupActivity")
+            starter.startActivity(Intent().setClassName(PKG, "com.google.android.apps.auto.wireless.setup.service.impl.WirelessStartupActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("PARAM_HOST_ADDRESS", "127.0.0.1")
                 .putExtra("PARAM_SERVICE_PORT", PORT)
-                .apply { network?.let { putExtra("PARAM_SERVICE_WIFI_NETWORK", it) } })
+                .apply { network?.let { putExtra("PARAM_SERVICE_WIFI_NETWORK", it) } }
+                .apply { wifi?.let { putExtra("wifi_info", it) } })
         }
-        if (opened.isSuccess) { log("Asked Android Auto to connect (startup screen)"); return }
-        DebugLog.i(TAG) { "startup screen refused: ${opened.exceptionOrNull()?.message}" }
+        if (opened.isSuccess) { log("Asked Android Auto to connect (startup screen${if (host != null) ", from OpenDash's screen" else ""})"); return }
+        log("Startup screen refused: ${opened.exceptionOrNull()?.javaClass?.simpleName}: ${opened.exceptionOrNull()?.message?.take(120)}")
 
         // 2) The startup receiver (Android Auto 16.4+).
         runCatching {
@@ -66,6 +106,7 @@ object AaSelfMode {
                 .putExtra("ip_address", "127.0.0.1")
                 .putExtra("projection_port", PORT)
                 .apply { network?.let { putExtra("PARAM_SERVICE_WIFI_NETWORK", it) } }
+                .apply { wifi?.let { putExtra("wifi_info", it) } }
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND))
         }.onSuccess { log("Asked Android Auto to connect (startup receiver)") }
             .onFailure { log("Startup receiver refused: ${it.message}") }

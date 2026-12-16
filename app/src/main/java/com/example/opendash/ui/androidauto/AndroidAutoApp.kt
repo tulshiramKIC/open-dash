@@ -61,6 +61,12 @@ fun AndroidAutoApp(dashViewModel: DashViewModel = viewModel()) {
             try { kotlinx.coroutines.awaitCancellation() } finally { dashViewModel.stopAndroidAutoPreview() }
         }
     }
+    // Self mode needs OpenDash's visible screen to open Android Auto's startup screen.
+    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    androidx.compose.runtime.DisposableEffect(activity) {
+        com.example.opendash.aa.AaSelfMode.host = activity
+        onDispose { if (com.example.opendash.aa.AaSelfMode.host === activity) com.example.opendash.aa.AaSelfMode.host = null }
+    }
     val current = AaTab.entries[tab]
     BackHandler(enabled = current != AaTab.HOME) { tab = AaTab.HOME.ordinal }
 
