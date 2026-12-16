@@ -204,7 +204,38 @@ object AaLayout {
      * AUTO shape: the dash's own 526:300 screen (800x456, like the full-dome layout) with no content insets, so
      * Android Auto's adaptive layout decides where its bar and cards go. Some may touch the dome's curved corners.
      */
-    fun adaptive(dpi: Int): AaGeometry = dome(dpi).copy(contentInsets = AaInsets(0, 0, 0, 0), safeDash = null)
+    fun adaptive(dpi: Int, glass: DashDome = DashDome()): AaGeometry {
+        val d = minOf(dpi, AUTO_MAX_DPI)
+        val base = dome(d)
+        // Height left over above the 480 dp line (0 at 150 dpi, ~64 px at 130): spend it on the top, and move the
+        // left edge in far enough that the top-left card's corner is inside the glass at that height.
+        val spare = base.uiHeight - ceil(480.0 * d / 160.0).toInt() - 2
+        // A few pixels buy nothing (the top rows are only a sliver of glass): use it from 24 px up.
+        val top = if (spare >= 24) spare else 0
+        val toDash = DASH_W / SRC_W.toFloat()
+        var left = AUTO_SIDE
+        if (top > 0) {
+            val yDash = top * toDash
+            val r = glass.r - glass.border - CORNER_PAD
+            val dy = glass.cy - yDash
+            val half = if (r * r > dy * dy) sqrt(r * r - dy * dy) else 0f
+            left = maxOf(AUTO_SIDE, ceil((glass.cx - half) / toDash).toInt())
+        }
+        return base.copy(contentInsets = AaInsets(top = top, bottom = 0, left = left, right = AUTO_SIDE), safeDash = null)
+    }
+
+    /**
+     * The redesign puts its taskbar at the bottom only while the content area is >= 480 dp tall (measured: 486/501 dp
+     * gave the bottom bar, 373/257 dp the side rail) — Android's "medium height". The dome's UI area is 456 px, so
+     * AUTO can't take anything off the top or bottom, and its density is capped at 456*160/480 = 152.
+     */
+    const val AUTO_MAX_DPI = 152
+
+    /**
+     * Side insets (Android Auto px) for AUTO: the dome's edge is ~24 dash px in at the height of Maps' zoom
+     * buttons and speed bubble; 52 px (34 dash px) keeps them inside the glass. Sides don't touch the height.
+     */
+    const val AUTO_SIDE = 52
 
     /** Left strip (side bar) hidden by the MAP shape, in Android Auto px; the top strip follows from the aspect. */
     const val MAP_CROP_X = 150

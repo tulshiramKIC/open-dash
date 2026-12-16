@@ -85,7 +85,10 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
         AaSectionTitle("Picture on the dash")
         AaCard {
             val dpis = listOf(130, 150, 180)
-            AaChoice("Text and button size", "${o.dpi} dpi", Icons.Rounded.TextFields,
+            val capped = o.shape == AaSafeShape.AUTO && o.dpi > AaLayout.AUTO_MAX_DPI
+            AaChoice("Text and button size",
+                if (capped) "${o.dpi} dpi, Auto shape uses ${AaLayout.AUTO_MAX_DPI} to keep its bottom bar" else "${o.dpi} dpi",
+                Icons.Rounded.TextFields,
                 listOf("Small", "Medium", "Large"), dpis.indexOf(o.dpi).coerceAtLeast(1)) { i ->
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
@@ -94,7 +97,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
             AaChoice("Shape", when (o.shape) {
                 AaSafeShape.WIDE -> "Wide: wider cards, side bar can get cramped"
                 AaSafeShape.MAP -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
-                AaSafeShape.AUTO -> "Auto: Android Auto's beta layout fits itself to the whole dome"
+                AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music, edges kept inside the glass"
                 else -> "Tall: whole side bar fits, cards a bit narrower"
             }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).coerceAtLeast(1)) { i ->
                 set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()

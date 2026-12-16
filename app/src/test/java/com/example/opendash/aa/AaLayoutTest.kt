@@ -111,4 +111,16 @@ class AaLayoutTest {
         nav.apply(AaNav.STATUS, PbMsg(Pb().int(1, 2).toBytes()))
         assertFalse(nav.active)
     }
+
+    @Test fun autoKeepsTheRedesignsBottomBarHeight() {
+        for (dpi in listOf(130, 150, 180)) {
+            val g = AaLayout.adaptive(dpi)
+            val heightDp = (g.uiHeight - g.contentInsets.top - g.contentInsets.bottom) * 160f / g.dpi
+            assertTrue("dpi $dpi: $heightDp dp", heightDp >= 480f)
+            assertTrue(g.dpi <= AaLayout.AUTO_MAX_DPI)
+        }
+        assertEquals(AaInsets(0, 0, AaLayout.AUTO_SIDE, AaLayout.AUTO_SIDE), AaLayout.adaptive(150).contentInsets)
+        val small = AaLayout.adaptive(130).contentInsets
+        assertTrue(small.top > 40 && small.left > 150)   // room to bring the top-left card inside
+    }
 }
