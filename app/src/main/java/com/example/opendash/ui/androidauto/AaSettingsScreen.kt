@@ -12,7 +12,6 @@ import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
-import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Map
@@ -43,7 +42,6 @@ import com.example.opendash.aa.AaLayoutMode
 import com.example.opendash.aa.AaOptions
 import com.example.opendash.aa.AaSafeShape
 import com.example.opendash.aa.AaSettings
-import com.example.opendash.aa.DockMode
 import com.example.opendash.aa.StreamMode
 import com.example.opendash.viewmodel.ConnStage
 import com.example.opendash.viewmodel.DashViewModel
@@ -112,12 +110,6 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
 
         AaSectionTitle("On top of Android Auto")
         AaCard {
-            AaChoice("Shortcuts bar", when (o.dock) {
-                DockMode.ALWAYS -> "Maps, music, phone and voice, always at the bottom"
-                DockMode.ON_DEMAND -> "Shows when you press the joystick"
-                DockMode.OFF -> "Off: pressing the joystick opens Maps"
-            }, Icons.Rounded.Dock, listOf("Always", "On press", "Off"), o.dock.ordinal) { i -> set { it.copy(dock = DockMode.entries[i]) } }
-            AaDivider()
             AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome, drawn by OpenDash",
                 onClick = { set { it.copy(ownStatusStrip = !it.ownStatusStrip) } }) {
                 Switch(o.ownStatusStrip, { v -> set { it.copy(ownStatusStrip = v) } })

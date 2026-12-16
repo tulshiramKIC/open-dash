@@ -1,6 +1,9 @@
 package com.example.opendash.ui.androidauto
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -53,7 +56,6 @@ internal fun AaDashScreen(vm: DashViewModel) {
     val ui by vm.ui.collectAsState()
     val aaState by vm.androidAutoState.collectAsState()
     val frame by vm.previewFrame.collectAsState()
-    val aaLog by vm.androidAutoLog.collectAsState()
     val hus = rememberHusRunning()
     val connect = rememberDashConnect(vm)
     val dashOn = ui.stage == ConnStage.STREAMING
@@ -80,7 +82,8 @@ internal fun AaDashScreen(vm: DashViewModel) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(VIDEO_BAND).align(Alignment.TopCenter)) {
                 // Live Android Auto picture as the dash gets it, even before the dash connects.
                 val f = frame
-                if (f != null && aaState != null) Image(f.asImageBitmap(), "What the dash shows", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                if (f != null && aaState != null) Image(f.asImageBitmap(), "What the dash shows",
+                    Modifier.fillMaxSize().aaTouch(vm), contentScale = ContentScale.FillBounds)
                 else Text("Starting Android Auto…", color = Color(0xFF9AA3AD),
                     modifier = Modifier.align(Alignment.Center))
             }
@@ -122,35 +125,12 @@ internal fun AaDashScreen(vm: DashViewModel) {
             }
         }
 
-        AaSectionTitle("Connection log")
-        AaCard {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                if (aaLog.isEmpty()) Text("Nothing yet. Android Auto starts when this mode is open.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                aaLog.takeLast(14).forEach {
-                    Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 1.dp))
-                }
-                if (aaLog.isNotEmpty()) Row(Modifier.padding(top = 6.dp)) {
-                    androidx.compose.material3.TextButton(onClick = {
-                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("OpenDash Android Auto log",
-                            (listOf("OpenDash ${com.example.opendash.BuildConfig.VERSION_NAME} Android Auto log") + aaLog).joinToString("\n")))
-                        android.widget.Toast.makeText(context, "Log copied", android.widget.Toast.LENGTH_SHORT).show()
-                    }) { Text("Copy log") }
-                    androidx.compose.material3.TextButton(onClick = { vm.restartAndroidAuto() }) { Text("Retry now") }
-                }
-            }
-        }
-
         AaSectionTitle("Joystick")
         AaCard {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 listOf(
                     "Up / Down" to "Zoom the map in / out",
-                    "Press" to "Open the shortcuts bar",
-                    "Left / Right" to "Move along the shortcuts bar",
-                    "Press again" to "Open Maps, Music, Play/pause, Phone or Voice",
+                    "Press, Left or Right" to "Open Maps",
                 ).forEach { (k, v) ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Text(k, fontWeight = FontWeight.Medium)
@@ -176,5 +156,33 @@ private fun Line(label: String, value: String, dot: Color?) {
         }
         if (long) Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 2.dp, start = if (dot != null) 16.dp else 0.dp))
+    }
+}
+
+
+/**
+ * Sends the finger on the preview to Android Auto as touches: the preview is the dash's 526x300 frame,
+ * stretched to this box, so a point scales straight back to dash pixels. Moves are sent at most every
+ * ~30 ms so a drag pans the map without flooding the input channel.
+ */
+private fun Modifier.aaTouch(vm: DashViewModel): Modifier = pointerInput(vm) {
+    fun dx(px: Float) = (px / size.width * 526f).coerceIn(0f, 525f)
+    fun dy(py: Float) = (py / size.height * 300f).coerceIn(0f, 299f)
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        down.consume()
+        var last = down.position
+        vm.touchAndroidAuto(0, dx(last.x), dy(last.y))
+        var lastSent = System.currentTimeMillis()
+        while (true) {
+            val ev = awaitPointerEvent()
+            val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+            last = c.position
+            c.consume()
+            if (!c.pressed) break
+            val now = System.currentTimeMillis()
+            if (now - lastSent >= 30) { vm.touchAndroidAuto(2, dx(last.x), dy(last.y)); lastSent = now }
+        }
+        vm.touchAndroidAuto(1, dx(last.x), dy(last.y))
     }
 }

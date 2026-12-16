@@ -24,7 +24,7 @@ data class AaOptions(
     val theme: Int = 0,
     /** OpenDash draws the clock + battery itself and tells Android Auto not to. */
     val ownStatusStrip: Boolean = true,
-    val dock: DockMode = DockMode.ALWAYS,
+    val dock: DockMode = DockMode.OFF,
     /** maps | media | none: app opened full screen once the video starts. */
     val launch: String = "maps",
     val husPort: Int = 5277,
@@ -100,7 +100,7 @@ object AaSettings {
             leftSeat = p.getBoolean("left_seat", d.leftSeat),
             theme = p.getInt("theme", d.theme),
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
-            dock = runCatching { DockMode.valueOf(p.getString("dock", null)!!) }.getOrDefault(d.dock),
+            dock = DockMode.OFF, // shortcuts bar removed
             launch = p.getString("launch", d.launch) ?: d.launch,
             husPort = p.getInt("hus_port", d.husPort),
             connection = p.getString("connection", d.connection) ?: d.connection,

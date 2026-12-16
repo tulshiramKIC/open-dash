@@ -342,6 +342,11 @@ class AaController(
         }
     }
 
+    /** A finger on the phone's preview, in dash pixels: [action] 0 down, 1 up, 2 move. */
+    fun touchDash(action: Int, x: Float, y: Float) {
+        input.execute { runCatching { session?.touchDash(action, x, y) } }
+    }
+
     private fun key(code: Int) = input.execute { runCatching { session?.pressKey(code) } }
 
     /** Taps Maps' zoom buttons where known, otherwise turns the rotary wheel (zooms the map). */

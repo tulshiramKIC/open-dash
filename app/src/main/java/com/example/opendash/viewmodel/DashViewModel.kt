@@ -1270,6 +1270,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         aa?.requestKeyFrame()
     }
 
+    /** Touch from the Android Auto preview, in dash pixels (526x300): 0 down, 1 up, 2 move. */
+    fun touchAndroidAuto(action: Int, x: Float, y: Float) { aa?.touchDash(action, x, y) }
+
     /** Saves Android Auto's latest full frame (Settings → Android Auto → Save frame). */
     fun captureAndroidAutoFrame(done: (String?) -> Unit) {
         val c = aa ?: return done(null)

@@ -207,6 +207,17 @@ class AaSession(
         touch(1, tx, ty)
     }
 
+    /**
+     * A touch from the phone's preview, in dash pixels (526x300): [action] 0 = down, 1 = up, 2 = move.
+     * Returns false when the point is outside Android Auto's picture (nothing is sent).
+     */
+    fun touchDash(action: Int, dashX: Float, dashY: Float): Boolean {
+        val (fx, fy) = geometry.dashToFrame(dashX, dashY) ?: return false
+        val (tx, ty) = geometry.frameToTouch(fx, fy)
+        touch(action, tx, ty)
+        return true
+    }
+
     private fun touch(action: Int, x: Int, y: Int) {
         val location = Pb().int(1, x).int(2, y).int(3, 0)
         val event = Pb().msg(1, location).int(2, 0).int(3, action)
