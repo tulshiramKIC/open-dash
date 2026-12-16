@@ -1,6 +1,9 @@
 package com.example.opendash.ui.androidauto
 
 import androidx.compose.foundation.background
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +27,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -114,17 +114,39 @@ internal fun AaDivider() = HorizontalDivider(Modifier.padding(start = 66.dp, end
     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
 /** A titled single choice as a Material segmented button row. */
+/**
+ * A one-of-several setting as radio rows: one full-width row per option, easy to hit with a thumb. The tapped
+ * row lights up at once (kept locally until the saved value catches up), so it never looks unselected while
+ * Android Auto restarts to apply it.
+ */
 @Composable
 internal fun AaChoice(title: String, sub: String?, icon: ImageVector, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    var picked by androidx.compose.runtime.remember(selected) { androidx.compose.runtime.mutableIntStateOf(selected) }
     AaListRow(icon, title, sub, trailing = null)
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
         options.forEachIndexed { i, label ->
-            SegmentedButton(
-                selected = i == selected,
-                onClick = { onSelect(i) },
-                shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                icon = {},   // no check mark: it squeezed four labels; the fill shows the choice
-            ) { Text(label, fontSize = 13.sp, maxLines = 1) }
+            val on = i == picked
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (on) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
+                    .clickable { if (!on) { picked = i; onSelect(i) } }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(22.dp).clip(CircleShape)
+                        .background(if (on) com.example.opendash.ui.theme.Lime else Color.Transparent)
+                        .then(if (on) Modifier else Modifier.border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)),
+                ) {
+                    if (on) Box(Modifier.size(8.dp).clip(CircleShape).background(com.example.opendash.ui.theme.Ink))
+                }
+                Spacer(Modifier.width(14.dp))
+                Text(label, fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 }

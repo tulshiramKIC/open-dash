@@ -104,7 +104,9 @@ object AaLayout {
 
     /** Width/height cap of the SQUARE safe area. */
     const val SQUARE_ASPECT = 1.43f
-    const val DEFAULT_TOP_WIDE = 84   // 353x210 (was 104: 386x190): taller, still wider than Tall
+    const val DEFAULT_TOP_WIDE = 84   // 386x210: Wide's full width, 20 px taller than before
+    /** Wide's width is the dome's width at this row (386 px), whatever its top. */
+    const val WIDE_WIDTH_ROW = 104f
     const val DEFAULT_TOP_SQUARE = 80
     /** Just under OpenDash's clock pill (y 14–34). */
     const val DEFAULT_TOP_TALL = 64   // ~314x230: the side bar's icons fit, cards stay readable
@@ -122,7 +124,10 @@ object AaLayout {
         val top = topY.coerceIn(dome.border, bottom - 40f)
         // The narrowest row is the one farthest from the circle's centre: one of the two edges.
         // CORNER_PAD: Android Auto's side-bar icons overhang the bar, so the top corners sit a little further in.
-        val half = min(dome.halfWidthAt(top), dome.halfWidthAt(bottom)) - dome.border - CORNER_PAD
+        // WIDE keeps the width of a rectangle starting at WIDE_WIDTH_ROW even when it starts higher: it only grows
+        // taller, and its top corners then sit at the glass's edge (cards and the bar have rounded corners).
+        val widthRow = if (shape == AaSafeShape.WIDE) max(top, WIDE_WIDTH_ROW) else top
+        val half = min(dome.halfWidthAt(widthRow), dome.halfWidthAt(bottom)) - dome.border - CORNER_PAD
         var left = max(dome.cx - half, dome.border)
         val right = min(dome.cx + half, DASH_W - dome.border)
         var w = right - left

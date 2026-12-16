@@ -27,13 +27,17 @@ class AaLayoutTest {
 
     @Test fun wideSafeAreaMatchesTheWorkedNumbers() {
         val g = AaLayout.dome(110, AaSafeShape.WIDE)
-        // Safe area x 87–440, y 84–294 on the dash (10 px corner pad) → 128, 10, 132, 132 in Android Auto px.
-        assertEquals(AaInsets(128, 10, 132, 132), g.contentInsets)
-        assertTrue(cornersInside(g.safeDash!!))
+        // Safe area x 70–456 (Wide's full width), y 84–294 on the dash → 128, 10, 107, 107 in Android Auto px.
+        assertEquals(AaInsets(128, 10, 107, 107), g.contentInsets)
+        val r = g.safeDash!!
+        assertTrue(dome.contains(r.x, r.bottom) && dome.contains(r.right, r.bottom))
+        // Top corners at the glass's edge (within 3 px), not inside the border.
+        val dx = 263f - r.x; val dy = 257f - r.y
+        assertTrue(kotlin.math.sqrt(dx * dx + dy * dy) <= 259f + 3f)
     }
 
     @Test fun everySafeAreaStaysInsideTheDome() {
-        for (shape in AaSafeShape.entries) for (top in listOf(40, 80, 104, 140, 200)) for (reserve in listOf(0, AaLayout.DOCK_RESERVE)) {
+        for (shape in AaSafeShape.entries.filter { it != AaSafeShape.WIDE }) for (top in listOf(40, 80, 104, 140, 200)) for (reserve in listOf(0, AaLayout.DOCK_RESERVE)) {
             val r = AaLayout.dome(110, shape, top, reserve).safeDash!!
             assertTrue("$shape top=$top reserve=$reserve $r", cornersInside(r))
             assertTrue(r.x >= 0f && r.right <= AaLayout.DASH_W && r.y >= 0f && r.bottom <= AaLayout.DASH_H)
