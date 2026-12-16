@@ -283,6 +283,7 @@ class AaSession(
             .str(10, "0.1")
             .bool(11, false)
             .bool(12, false)
+            .str(14, "OpenDash")   // display_name: how Android Auto lists this head unit
             .apply {
                 if (options.ownStatusStrip) int(13, SESSION_HU_CLOCK or SESSION_HU_SIGNAL or SESSION_HU_BATTERY)
             }

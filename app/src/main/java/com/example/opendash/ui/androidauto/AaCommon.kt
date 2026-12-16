@@ -81,7 +81,12 @@ internal fun dashText(stage: ConnStage, error: String?): String = when (stage) {
 }
 
 internal fun aaText(husRunning: Boolean, s: AaController.State?): String = when (s?.status) {
-    AaController.Status.RUNNING -> "On the dash"
+    AaController.Status.RUNNING -> "Connected"
     AaController.Status.CONNECTING, AaController.Status.STARTING -> if (husRunning) "Connecting" else "Server off"
+    AaController.Status.WAITING -> if (husRunning) "Busy or refused" else "Server off"
     else -> if (husRunning) "Server ready" else "Server off"
 }
+
+/** Shown when the server answers but Android Auto won't stay connected to OpenDash. */
+internal const val AA_BUSY_HINT =
+    "Android Auto takes one head unit at a time. Turn off REau or any other head unit app, then OpenDash connects by itself."

@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.opendash.viewmodel.DashViewModel
 
@@ -33,6 +34,15 @@ internal enum class AaTab(val label: String) { HOME("Home"), DASH("Dash"), SETTI
 @Composable
 fun AndroidAutoApp(dashViewModel: DashViewModel = viewModel()) {
     var tab by rememberSaveable { mutableIntStateOf(AaTab.HOME.ordinal) }
+    // While this mode is on screen, Android Auto runs: live preview in the dome, and
+    // Android Auto lists OpenDash as a connected head unit. Stops when the app goes away.
+    val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            dashViewModel.startAndroidAutoPreview()
+            try { kotlinx.coroutines.awaitCancellation() } finally { dashViewModel.stopAndroidAutoPreview() }
+        }
+    }
     val current = AaTab.entries[tab]
     BackHandler(enabled = current != AaTab.HOME) { tab = AaTab.HOME.ordinal }
 

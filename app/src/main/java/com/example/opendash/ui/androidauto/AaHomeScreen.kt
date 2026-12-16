@@ -86,21 +86,29 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
                 }
             },
             modifier = Modifier.fillMaxSize(),
+            tall = true,
         ) {
-            // Android Auto's side, under the dash pill, same pill style.
-            AaPill(
-                label = aaText(hus, aaState),
-                dot = when {
-                    aaState?.status == AaController.Status.RUNNING -> AaOk
-                    hus -> AaBusy
-                    else -> Color(0xFF8A8A90)
-                },
-                onClick = if (hus) null else ({ startHeadUnitServer(context) }),
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 58.dp, end = 20.dp),
-            )
+            // Android Auto's side: in the open space above the km pill and Connect dash, same pill style.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 14.dp, bottom = 80.dp),
+            ) {
+                AaPill(
+                    label = aaText(hus, aaState),
+                    dot = when {
+                        aaState?.status == AaController.Status.RUNNING -> AaOk
+                        hus -> AaBusy
+                        else -> Color(0xFF8A8A90)
+                    },
+                    onClick = if (hus) null else ({ startHeadUnitServer(context) }),
+                    modifier = Modifier,
+                )
+                if (!hus) StartServerChip { startHeadUnitServer(context) }
+            }
             ui.pendingPairingSsid?.let { ssid ->
                 Column(
-                    Modifier.align(Alignment.BottomCenter).padding(start = 14.dp, end = 14.dp, bottom = 78.dp).fillMaxWidth()
+                    Modifier.align(Alignment.BottomCenter).padding(start = 14.dp, end = 14.dp, bottom = 128.dp).fillMaxWidth()
                         .clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.92f)).padding(14.dp),
                 ) {
                     Text("Pair with this dash?", color = Ink, fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
@@ -111,6 +119,25 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
                     }
                 }
             }
+        }
+    }
+}
+
+/** Ink chip with a lime arrow, like the hero card's Connect dash button, smaller. */
+@Composable
+private fun StartServerChip(onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.clip(CircleShape).background(Ink).clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Text("Start server", color = com.example.opendash.ui.theme.OnInk, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold, fontFamily = AppFont)
+        Spacer(Modifier.width(8.dp))
+        Box(contentAlignment = Alignment.Center,
+            modifier = Modifier.size(22.dp).clip(CircleShape).background(com.example.opendash.ui.theme.Lime)) {
+            androidx.compose.material3.Icon(com.example.opendash.ui.OpenDashIcons.CaretDoubleRight, null,
+                tint = Ink, modifier = Modifier.size(12.dp))
         }
     }
 }

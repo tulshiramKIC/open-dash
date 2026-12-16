@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -267,6 +268,9 @@ internal fun HeroCard(
     pulseAlpha: Float,
     onConnect: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth().height(300.dp),
+    /** Tall card (Android Auto mode's full-screen Home): the bundled photo keeps its shape,
+     *  centred, and fades into the card instead of being cropped to the card's height. */
+    tall: Boolean = false,
     /** Extra content drawn on the card (Android Auto mode adds its own status). */
     extra: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -300,13 +304,38 @@ internal fun HeroCard(
                 )
             )
         } else {
-            // Photo fills the card; bike sits right-of-centre, cropped low.
-            Image(
-                painterResource(defaultDrawable), null,
-                contentScale = ContentScale.Crop,
-                alignment = BiasAlignment(0.6f, 0.4f),
-                modifier = Modifier.fillMaxSize(),
-            )
+            val photo = painterResource(defaultDrawable)
+            if (tall) {
+                // Full photo width, centred; its top and bottom edges fade into the card.
+                val ratio = photo.intrinsicSize.let { if (it.height > 0f) it.width / it.height else 1.5f }
+                Image(
+                    photo, null,
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent, 0.18f to Color.Black,
+                                    0.82f to Color.Black, 1f to Color.Transparent,
+                                ),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                            )
+                        },
+                )
+            } else {
+                // Photo fills the card; bike sits right-of-centre, cropped low.
+                Image(
+                    photo, null,
+                    contentScale = ContentScale.Crop,
+                    alignment = BiasAlignment(0.6f, 0.4f),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             // Outlined model watermark over the studio backdrop, bleeding off the left edge.
             // Sized so the whole word fits the card width.
             val word = model.ifBlank { title }.substringBefore(' ')

@@ -218,7 +218,8 @@ class AaController(
 
     private fun waitingText(): Pair<String, String> = when (_state.value.status) {
         Status.CONNECTING, Status.STARTING -> "Connecting to Android Auto" to "Phone: Android Auto, head unit server"
-        else -> "Waiting for Android Auto" to "Android Auto > Developer settings > Start head unit server"
+        else -> "Waiting for Android Auto" to
+            "Start the head unit server. Turn off REau or other head unit apps: only one can connect"
     }
 
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {

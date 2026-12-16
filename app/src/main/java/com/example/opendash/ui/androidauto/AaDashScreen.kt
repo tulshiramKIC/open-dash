@@ -77,9 +77,10 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 .border(6.dp, Color(0xFF16191C), CircleShape),
         ) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(VIDEO_BAND).align(Alignment.TopCenter)) {
+                // Live Android Auto picture as the dash gets it, even before the dash connects.
                 val f = frame
-                if (dashOn && f != null) Image(f.asImageBitmap(), "What the dash shows", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                else Text(if (dashBusy) "Connecting to the dash…" else "Not connected", color = Color(0xFF9AA3AD),
+                if (f != null && aaState != null) Image(f.asImageBitmap(), "What the dash shows", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                else Text(if (hus) "Starting Android Auto…" else "Head unit server is off", color = Color(0xFF9AA3AD),
                     modifier = Modifier.align(Alignment.Center))
             }
             ui.speedKmh?.let {
@@ -95,6 +96,9 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 Line("Head unit server", if (hus) "Running" else "Off", if (hus) AaOk else null)
                 Line("Android Auto", aaText(hus, aaState), if (aaState?.status == AaController.Status.RUNNING) AaOk else null)
                 ui.lastButton?.let { Line("Joystick", it, null) }
+                if (hus && aaState?.status == AaController.Status.WAITING) Text(AA_BUSY_HINT,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp))
                 if (!hus) FilledTonalButton(onClick = { startHeadUnitServer(context) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp)); Text("Start head unit server")
@@ -110,17 +114,30 @@ internal fun AaDashScreen(vm: DashViewModel) {
                     "Press" to "Open the shortcuts bar",
                     "Left / Right" to "Move along the shortcuts bar",
                     "Press again" to "Open Maps, Music, Play/pause, Phone or Voice",
-                ).forEach { (k, v) -> Line(k, v, null) }
+                ).forEach { (k, v) ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text(k, fontWeight = FontWeight.Medium)
+                        Text(v, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         }
     }
 }
 
+/** Label keeps its width; a long value (an error, say) wraps under it instead of squeezing it. */
 @Composable
 private fun Line(label: String, value: String, dot: Color?) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        if (dot != null) { AaStatusDot(dot); Spacer(Modifier.width(8.dp)) }
-        Text(label, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val long = value.length > 28
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            if (dot != null) { AaStatusDot(dot); Spacer(Modifier.width(8.dp)) }
+            Text(label, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+            Spacer(Modifier.width(12.dp))
+            if (!long) Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+        }
+        if (long) Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 2.dp, start = if (dot != null) 16.dp else 0.dp))
     }
 }

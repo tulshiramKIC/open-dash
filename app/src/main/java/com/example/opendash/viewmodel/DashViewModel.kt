@@ -130,6 +130,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     // ── Android Auto mode (all of it lives in com.example.opendash.aa) ──
     @Volatile private var aa: com.example.opendash.aa.AaController? = null
     private var aaStateJob: Job? = null
+    /** Where Android Auto's encoded frames go: the dash's RTP path while it streams, else nowhere. */
+    @Volatile private var aaSink: ((ByteArray, Boolean) -> Unit)? = null
+    /** The Android Auto mode UI is open: keep Android Auto running for the live preview. */
+    @Volatile private var aaPreviewWanted = false
     private val _aaState = MutableStateFlow<com.example.opendash.aa.AaController.State?>(null)
     /** Android Auto connection state while the dash runs in Android Auto mode; null otherwise. */
     val androidAutoState = _aaState.asStateFlow()
@@ -304,6 +308,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                     teardown()
                     startStreamContent()
                 }
+                if (m == com.example.opendash.aa.StreamMode.LEGACY) stopAndroidAuto()
             }
         }
         if (MediaInfoProvider.isAccessGranted(app)) {
@@ -1187,8 +1192,15 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun startAndroidAutoStream(onEncoded: (ByteArray, Boolean) -> Unit) {
-        val c = com.example.opendash.aa.AaController(getApplication(), onEncoded) {
+    /**
+     * Android Auto runs whenever its mode's UI is open (live preview, and Android Auto sees
+     * OpenDash as a connected vehicle) or the dash streams it. Frames reach the dash only
+     * through [aaSink], set while the dash streams.
+     */
+    private fun ensureAndroidAuto() {
+        if (aa != null) return
+        if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
+        val c = com.example.opendash.aa.AaController(getApplication(), { data, key -> aaSink?.invoke(data, key) }) {
             when (com.example.opendash.data.NavSettings.mapMode.value) {
                 1 -> false
                 2 -> true
@@ -1196,9 +1208,6 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         aa = c
-        if (c.options.keepJoystickAlive) session.idleGlyph = 9   // "continue" arrow
-        framesSent.set(0)
-        // No OpenDash now-playing / call cards: Android Auto shows its own.
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
             launch { c.preview.collect { if (it != null) _previewFrame.value = it } }
@@ -1206,12 +1215,43 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         c.start()
     }
 
-    /** Re-applies Android Auto settings now (restarts its session) if the dash is live. */
+    private fun stopAndroidAuto() {
+        aaStateJob?.cancel(); aaStateJob = null
+        aa?.stop(); aa = null; _aaState.value = null
+        aaSink = null
+        if (session.state.value != DashState.STREAMING) _previewFrame.value = null
+    }
+
+    /** Android Auto mode UI visible: run Android Auto for the preview. */
+    fun startAndroidAutoPreview() {
+        aaPreviewWanted = true
+        ensureAndroidAuto()
+    }
+
+    /** Android Auto mode UI gone: stop Android Auto unless the dash is streaming it. */
+    fun stopAndroidAutoPreview() {
+        aaPreviewWanted = false
+        if (aaSink == null) stopAndroidAuto()
+    }
+
+    private fun startAndroidAutoStream(onEncoded: (ByteArray, Boolean) -> Unit) {
+        ensureAndroidAuto()
+        val c = aa ?: return
+        if (c.options.keepJoystickAlive) session.idleGlyph = 9   // "continue" arrow
+        framesSent.set(0)
+        // No OpenDash now-playing / call cards: Android Auto shows its own.
+        aaSink = onEncoded
+        c.requestKeyFrame()   // the dash starts on an IDR
+    }
+
+    /** Re-applies Android Auto settings now (restarts its session), dash connected or not. */
     fun restartAndroidAuto() {
-        if (session.state.value != DashState.STREAMING) return
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
-        teardown()
-        startStreamContent()
+        val sink = aaSink
+        stopAndroidAuto()
+        ensureAndroidAuto()
+        aaSink = sink
+        aa?.requestKeyFrame()
     }
 
     /** Saves Android Auto's latest full frame (Settings → Android Auto → Save frame). */
@@ -2142,8 +2182,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun teardown() {
-        aaStateJob?.cancel(); aaStateJob = null
-        aa?.stop(); aa = null; _aaState.value = null
+        // Android Auto keeps running for the preview while its UI is open; the dash just stops getting it.
+        aaSink = null
+        if (!aaPreviewWanted) stopAndroidAuto()
         videoWatchdog?.cancel()
         session.idleGlyph = com.example.opendash.dash.protocol.DashCommands.GLYPH_NONE
         streamJob?.cancel(); streamJob = null
@@ -2240,6 +2281,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         mediaInfo.stop()
         stopRecording()        // save the in-progress ride if the app is closed mid-session
         teardown()
+        stopAndroidAuto()
         session.disconnect()
         wifiManager.disconnect()
         location.stop()
