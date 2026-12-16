@@ -201,8 +201,10 @@ class AaController(
         }
         // A restart from a settings change: Android Auto was answering a moment ago, so don't open its screen
         // before dialling (that bounced the rider out of OpenDash), but do allow a wake if it then stays silent.
-        var woken = warmStart
-        if (warmStart) allowWake()   // the one wake, if it comes to that, isn't held back by the 2-minute limit
+        // Never open Android Auto's screen up front (riders saw it pop up on every start); only after it has stayed
+        // silent three times, and then without the 2-minute limit holding it back.
+        var woken = true
+        allowWake()
         // The decoder needs the compositor's surface, made on the GL thread at start.
         try {
             var waited = 0
@@ -218,7 +220,7 @@ class AaController(
             // Through the head unit server: wake Android Auto before the first dial and after a silent one.
             // After a settings restart the goodbye frees the server, so a slow answer gets two more tries before
             // Android Auto's screen is opened (that's the jump to Android Auto riders saw on every settings change).
-            val silentLimit = if (warmStart) 3 else 1
+            val silentLimit = 3
             if (!useSelf && serverReachable() && (!woken || silentServer >= silentLimit)) {
                 wakeAndroidAuto()
                 woken = true
@@ -307,8 +309,8 @@ class AaController(
                     note("Head unit server didn't answer: switching to self mode")
                     useSelf = true
                     backoff = 2_000L
-                } else if (silentServer <= (if (warmStart) 4 else 2)) {
-                    note(if (warmStart && silentServer < 3) "Android Auto didn't answer yet: trying again"
+                } else if (silentServer <= 4) {
+                    note(if (silentServer < 3) "Android Auto didn't answer yet: trying again"
                          else "Android Auto didn't answer: waking it and trying again")
                     backoff = 2_000L
                 } else {

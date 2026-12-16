@@ -62,11 +62,8 @@ internal fun AaDashScreen(vm: DashViewModel) {
     val dashOn = ui.stage == ConnStage.STREAMING
     val dashBusy = ui.stage == ConnStage.WIFI || ui.stage == ConnStage.AUTH
 
-    // Open the screen → try to connect once (turn off with the button).
-    var tried by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!tried && (ui.stage == ConnStage.OFFLINE || ui.stage == ConnStage.ERROR)) { tried = true; connect() }
-    }
+    // No auto-connect on opening this tab: it asked Android to join the bike's Wi-Fi every time (Wi-Fi screen
+    // when the bike is off). Turn on connects; a paired bike still connects by itself when it is switched on.
 
     AaPage("Dash", trailing = {
         val running = dashOn || dashBusy
