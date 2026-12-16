@@ -63,6 +63,14 @@ class AaController(
     private val _state = MutableStateFlow(State(Status.STARTING))
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** The frame last sent to the dash, about once a second. */
+    private val _preview = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val preview: StateFlow<android.graphics.Bitmap?> = _preview.asStateFlow()
+
+    /** Label of the last joystick action, for the app's dash view. */
+    private val _lastAction = MutableStateFlow("")
+    val lastAction: StateFlow<String> = _lastAction.asStateFlow()
+
     private val pipeline = AaVideoPipeline(
         geometry = { geometry },
         fps = options.fps,
@@ -70,6 +78,7 @@ class AaController(
         waitingText = ::waitingText,
         drawOverlay = ::drawOverlay,
         onEncoded = onEncoded,
+        onPreview = { _preview.value = it },
     )
     @Volatile private var session: AaSession? = null
     @Volatile private var running = false
@@ -144,7 +153,9 @@ class AaController(
     // ── Joystick ────────────────────────────────────────────────────────────────
 
     /** Handles one joystick gesture; returns a short label for the app's "last button" line. */
-    fun onJoystick(dir: AaJoy): String {
+    fun onJoystick(dir: AaJoy): String = handleJoystick(dir).also { _lastAction.value = it }
+
+    private fun handleJoystick(dir: AaJoy): String {
         lastInputAt = System.currentTimeMillis()
         if (dockOpen) {
             val n = DockItem.entries.size

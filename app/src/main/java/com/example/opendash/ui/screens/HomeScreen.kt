@@ -257,14 +257,18 @@ fun HomeScreen(
 
 // ── Hero ────────────────────────────────────────────────────────────────────
 
+/** Also the whole Home of the Android Auto mode (ui/androidauto), stretched to the full screen. */
 @Composable
-private fun HeroCard(
+internal fun HeroCard(
     title: String,
     profileIcon: String,
     conn: ConnectionState,
     odometerKm: Int,
     pulseAlpha: Float,
     onConnect: () -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth().height(300.dp),
+    /** Extra content drawn on the card (Android Auto mode adds its own status). */
+    extra: @Composable BoxScope.() -> Unit = {},
 ) {
     val (brand, model) = remember(title) { getBrandAndModel(title) }
     val customImg = remember(profileIcon) {
@@ -279,9 +283,7 @@ private fun HeroCard(
     val onPhotoMuted = if (customImg == null) Ink.copy(alpha = 0.6f) else OnInkMuted
 
     Box(
-        Modifier
-            .fillMaxWidth()
-            .height(300.dp)
+        modifier
             .clip(RoundedCornerShape(28.dp))
             .background(Color(0xFFDCDCDC)),
     ) {
@@ -409,11 +411,12 @@ private fun HeroCard(
                 }
             }
         }
+        extra()
     }
 }
 
 @Composable
-private fun DashStatusPill(conn: ConnectionState, pulseAlpha: Float) {
+internal fun DashStatusPill(conn: ConnectionState, pulseAlpha: Float) {
     val (label, dot) = when (conn) {
         ConnectionState.Connected -> "Streaming" to UrgOk
         ConnectionState.Searching -> "Connecting" to UrgSoon

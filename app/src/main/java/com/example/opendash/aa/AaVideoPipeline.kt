@@ -49,6 +49,8 @@ class AaVideoPipeline(
     private val waitingText: () -> Pair<String, String>,
     private val drawOverlay: (Canvas, Int, Int) -> Unit,
     private val onEncoded: (ByteArray, Boolean) -> Unit,
+    /** About once a second, a copy of the exact frame sent to the dash (for the app's preview). */
+    private val onPreview: ((Bitmap) -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "AaVideo"
@@ -124,6 +126,8 @@ class AaVideoPipeline(
     @Volatile var ready = false
         private set
     private var nextTickAt = 0L
+    private var tick = 0L
+    private val previewBuf: ByteBuffer = ByteBuffer.allocateDirect(WIDTH * HEIGHT * 4).order(ByteOrder.nativeOrder())
 
     fun start() = gl.post {
         try {
@@ -472,6 +476,7 @@ class AaVideoPipeline(
             updateWaitingCard()
             draw2d(waitingTex, AaRect(0, 0, WIDTH, HEIGHT), flipV = true)
         }
+        if (onPreview != null && tick++ % fps.coerceIn(1, 15) == 0L) preview()
         EGLExt.eglPresentationTimeANDROID(display, surface, System.nanoTime())
         EGL14.eglSwapBuffers(display, surface)
     }
@@ -504,6 +509,21 @@ class AaVideoPipeline(
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(overlayProg, "uTexM"), 1, false, identity, 0)
         drawQuad(overlayProg, AaRect(0, 0, WIDTH, HEIGHT), WIDTH, HEIGHT, 0f, 0f, 1f, 1f)
         GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    /** Reads the finished frame back (before it goes to the encoder) for the app's preview. */
+    private fun preview() {
+        try {
+            previewBuf.clear()
+            GLES20.glReadPixels(0, 0, WIDTH, HEIGHT, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, previewBuf)
+            val raw = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(previewBuf) }
+            val flip = android.graphics.Matrix().apply { preScale(1f, -1f) }
+            val bmp = Bitmap.createBitmap(raw, 0, 0, WIDTH, HEIGHT, flip, false)
+            raw.recycle()
+            onPreview?.invoke(bmp)
+        } catch (e: Exception) {
+            DebugLog.w(TAG) { "preview failed: $e" }
+        }
     }
 
     private fun target(fbo: Int, w: Int, h: Int) {

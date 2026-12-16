@@ -200,8 +200,19 @@ fun SettingsScreen(
             RoundIcon(OpenDashIcons.Help, "Help") { page = MorePage.HELP }
         }
 
-        // ── Streaming mode: OpenDash map or Android Auto (AndroidAutoSettings.kt) ──
-        AndroidAutoSettingsSection(dashViewModel)
+        // ── Streaming mode: switch to the separate Android Auto mode (ui/androidauto) ──
+        Section("Streaming mode")
+        Card {
+            val askOnLaunch by com.example.opendash.aa.AaSettings.askOnLaunch.collectAsState()
+            Row1(OpenDashIcons.Dash, "Switch to Android Auto", "Android Auto on the dash, in its own mode",
+                onClick = { com.example.opendash.aa.AaSettings.setMode(com.example.opendash.aa.StreamMode.ANDROID_AUTO) }) { Chevron() }
+            Divider()
+            Row1(OpenDashIcons.Layers, "Ask when the app opens",
+                if (askOnLaunch) "Choose OpenDash map or Android Auto each time" else "Off: opens the last mode used",
+                onClick = { com.example.opendash.aa.AaSettings.setAskOnLaunch(!askOnLaunch) }) {
+                OdSwitch(askOnLaunch) { com.example.opendash.aa.AaSettings.setAskOnLaunch(it) }
+            }
+        }
 
         // ── On the dash ──
         Section("On the dash")

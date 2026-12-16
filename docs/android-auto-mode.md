@@ -20,12 +20,25 @@ hands its encoded H.264 to the same NAL processor → RTP packetizer the legacy 
 | `aa/AaTransport.kt`, `aa/Pb.kt` | Android Auto framing + TLS, minimal protobuf |
 | `aa/AaVideoPipeline.kt` | Decode 800x480 → GL composite (crop + overlay) → encode 526x300 |
 | `aa/AaController.kt` | Connect/retry loop, joystick → dock / keys / zoom, status strip and dock drawing |
-| `ui/screens/ModeChooserScreen.kt` | Launch screen: OpenDash map or Android Auto |
-| `ui/screens/AndroidAutoSettings.kt` | Settings → Streaming mode + Android Auto options |
+| `aa/AaHeadUnitServer.kt` | Is the head unit server listening; open Android Auto's settings to start it |
+| `ui/ModeChooserScreen` (`ui/screens/ModeChooserScreen.kt`) | Launch screen: OpenDash map or Android Auto |
+| `ui/ModeSwitchTransition.kt` | Launch animation played when the mode changes |
+| `ui/androidauto/` | The Android Auto mode's own app: `AndroidAutoApp` (bottom bar), `AaHomeScreen`, `AaDashScreen`, `AaSettingsScreen`, `AaUi` (its Material 3 kit) |
 
-Hooks in existing files are small and marked: `MainActivity` (launch chooser),
-`SettingsScreen` (one call to `AndroidAutoSettingsSection`), `DashViewModel`
-(`startStreamContent` branch, joystick routing, teardown), `DashSession.idleGlyph`.
+Android Auto mode is a separate app shell: its own Home (OpenDash's bike hero card, full
+screen), Dash view (the exact frame sent to the dash) and Settings. It doesn't show Navigate,
+Trails, Expenses or Garage, and it doesn't run GPS, ride recording, or OpenDash's now-playing
+and call cards; from OpenDash it uses only the dash link (`DashViewModel`: Wi-Fi, pairing,
+auth, RTP) and the hero card.
+
+Hooks in existing files are small and marked: `MainActivity` (launch chooser + mode host),
+`SettingsScreen` (Streaming mode card), `HomeScreen` (`HeroCard` reusable), `DashViewModel`
+(`startStreamContent` branch, joystick routing, teardown, no GPS/recording in Android Auto
+mode), `DashSession.idleGlyph`.
+
+The head unit server can't be started by another app (REau does the same): OpenDash checks
+port 5277 and opens Android Auto's settings (`DefaultSettingsActivity`, falling back to its
+app-info page) so the rider taps ⋮ → Start head unit server.
 
 ## How the round fit works (Full dome layout)
 

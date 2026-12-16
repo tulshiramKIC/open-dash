@@ -1,0 +1,126 @@
+package com.example.opendash.ui.androidauto
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.opendash.aa.AaController
+import com.example.opendash.viewmodel.ConnStage
+import com.example.opendash.viewmodel.DashViewModel
+
+/** Share of the round dash covered by the 526x300 video (the rest is the cluster's own UI). */
+private const val VIDEO_BAND = 0.58f
+
+/** Dash view of the Android Auto mode: the exact frame sent to the dash, state, joystick help. */
+@Composable
+internal fun AaDashScreen(vm: DashViewModel) {
+    val context = LocalContext.current
+    val ui by vm.ui.collectAsState()
+    val aaState by vm.androidAutoState.collectAsState()
+    val frame by vm.previewFrame.collectAsState()
+    val hus = rememberHusRunning()
+    val connect = rememberDashConnect(vm)
+    val dashOn = ui.stage == ConnStage.STREAMING
+    val dashBusy = ui.stage == ConnStage.WIFI || ui.stage == ConnStage.AUTH
+
+    // Open the screen → try to connect once (turn off with the button).
+    var tried by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!tried && (ui.stage == ConnStage.OFFLINE || ui.stage == ConnStage.ERROR)) { tried = true; connect() }
+    }
+
+    AaPage("Dash", trailing = {
+        val running = dashOn || dashBusy
+        Button(
+            onClick = { if (running) vm.disconnect() else connect() },
+            colors = if (running) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                     else ButtonDefaults.buttonColors(containerColor = AaAccent),
+        ) { Text(if (running) "Turn off" else "Turn on") }
+    }) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).background(Color(0xFF07090A))
+                .border(6.dp, Color(0xFF16191C), CircleShape),
+        ) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight(VIDEO_BAND).align(Alignment.TopCenter)) {
+                val f = frame
+                if (dashOn && f != null) Image(f.asImageBitmap(), "What the dash shows", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                else Text(if (dashBusy) "Connecting to the dash…" else "Not connected", color = Color(0xFF9AA3AD),
+                    modifier = Modifier.align(Alignment.Center))
+            }
+            ui.speedKmh?.let {
+                Text("$it km/h", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp))
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        AaCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Line("Dash", dashText(ui.stage, ui.errorMessage), if (dashOn) AaOk else if (dashBusy) AaBusy else null)
+                Line("Head unit server", if (hus) "Running" else "Off", if (hus) AaOk else null)
+                Line("Android Auto", aaText(hus, aaState), if (aaState?.status == AaController.Status.RUNNING) AaOk else null)
+                ui.lastButton?.let { Line("Joystick", it, null) }
+                if (!hus) FilledTonalButton(onClick = { startHeadUnitServer(context) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp)); Text("Start head unit server")
+                }
+            }
+        }
+
+        AaSectionTitle("Joystick")
+        AaCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                listOf(
+                    "Up / Down" to "Zoom the map in / out",
+                    "Press" to "Open the shortcuts bar",
+                    "Left / Right" to "Move along the shortcuts bar",
+                    "Press again" to "Open Maps, Music, Play/pause, Phone or Voice",
+                ).forEach { (k, v) -> Line(k, v, null) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Line(label: String, value: String, dot: Color?) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        if (dot != null) { AaStatusDot(dot); Spacer(Modifier.width(8.dp)) }
+        Text(label, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

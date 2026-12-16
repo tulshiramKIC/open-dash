@@ -297,7 +297,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         com.example.opendash.aa.AaSettings.init(app)
         // Streaming mode switched while the dash is live: swap what feeds the video.
         viewModelScope.launch {
-            com.example.opendash.aa.AaSettings.mode.drop(1).collect {
+            com.example.opendash.aa.AaSettings.mode.drop(1).collect { m ->
+                // Back to the OpenDash map mid-session: it needs GPS and ride recording again.
+                if (m == com.example.opendash.aa.StreamMode.LEGACY && userWantsConnection) { location.start(); startRecording() }
                 if (session.state.value == DashState.STREAMING) {
                     teardown()
                     startStreamContent()
@@ -434,9 +436,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val call = CallInfoProvider.incomingCall.value
             val label = when {
                 // 1. Active/incoming call is modal: only accept (left) / reject (right) work.
-                call != null -> handleCallButton(code, call)
-                // Android Auto mode: the joystick drives Android Auto (aa/AaController).
+                // Android Auto mode: the joystick drives Android Auto only (aa/AaController);
+                // calls are Android Auto's too (Phone in the shortcuts bar).
                 aa != null -> decodeDir(code)?.let { aa?.onJoystick(it.toAa()) } ?: "code 0x${code.toString(16).uppercase()}"
+                call != null -> handleCallButton(code, call)
                 // 2. No destination/route → dash shows wallpaper; joystick cycles it.
                 isIdleWallpaperMode() -> handleWallpaperButton(code)
                 // 3. Map projection → NORMAL / MUSIC two-mode state machine.
@@ -517,8 +520,11 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         userWantsConnection = true
         _ui.value = _ui.value.copy(errorMessage = null)
         DashKeepAliveService.start(getApplication())
-        location.start()
-        startRecording()
+        // Ride recording and GPS belong to the OpenDash map mode, not to Android Auto mode.
+        if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) {
+            location.start()
+            startRecording()
+        }
 
         // We must know the EXACT dash SSID before connecting — the dash validates it inside
         // the encrypted auth handshake (DashAuth), and Android redacts the SSID of a network
@@ -1192,8 +1198,11 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         aa = c
         if (c.options.keepJoystickAlive) session.idleGlyph = 9   // "continue" arrow
         framesSent.set(0)
-        startMediaForwarding()
-        aaStateJob = viewModelScope.launch { c.state.collect { _aaState.value = it } }
+        // No OpenDash now-playing / call cards: Android Auto shows its own.
+        aaStateJob = viewModelScope.launch {
+            launch { c.state.collect { _aaState.value = it } }
+            launch { c.preview.collect { if (it != null) _previewFrame.value = it } }
+        }
         c.start()
     }
 

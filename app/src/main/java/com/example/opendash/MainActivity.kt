@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import androidx.activity.SystemBarStyle
 import com.example.opendash.data.SyncRepository
@@ -59,7 +60,15 @@ class MainActivity : ComponentActivity() {
                             choosing = false
                         }
                     } else {
-                        AppNavigation(routeViewModel = routeViewModel)
+                        // Each mode is its own app; switching plays the launch animation.
+                        val mode by com.example.opendash.aa.AaSettings.mode.collectAsState()
+                        com.example.opendash.ui.ModeSwitchHost(mode) { shown ->
+                            if (shown == com.example.opendash.aa.StreamMode.ANDROID_AUTO) {
+                                com.example.opendash.ui.androidauto.AndroidAutoApp()
+                            } else {
+                                AppNavigation(routeViewModel = routeViewModel)
+                            }
+                        }
                     }
                 }
             }
