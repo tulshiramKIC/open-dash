@@ -283,6 +283,13 @@ class AaSession(
     // Wall-clock microseconds: Maps ignored touches stamped with time-since-boot (WayFindR).
     private fun nowMicros() = System.currentTimeMillis() * 1000
 
+    private val navSeen = java.util.Collections.synchronizedSet(HashSet<Int>())
+    private fun navName(id: Int) = when (id) {
+        AaNav.CLUSTER_START -> "start"; AaNav.CLUSTER_STOP -> "stop"; AaNav.STATUS -> "status"
+        AaNav.NEXT_TURN -> "next turn"; AaNav.NEXT_TURN_DISTANCE -> "turn distance"
+        AaNav.STATE -> "route state"; AaNav.POSITION -> "position"; else -> "other"
+    }
+
     @Volatile private var speedStarted = false
     @Volatile private var lastSpeedMps = 0f
     private fun speedEvent(mps: Float) = Pb().msg(SENSOR_SPEED, Pb().int(1, (mps * 1000f).toInt().coerceAtLeast(0)))
@@ -309,6 +316,8 @@ class AaSession(
         val t = transport ?: return
         if (m.control && m.id == CHANNEL_OPEN_REQUEST) {
             if (m.channel == CH_VIDEO) log("Android Auto opened the video channel")
+            if (m.channel == CH_NAV) log("Android Auto opened the turn-by-turn channel")
+            if (m.channel == CH_PHONE) log("Android Auto opened the phone status channel")
             t.send(m.channel, CHANNEL_OPEN_RESPONSE, Pb().int(1, 0).toBytes(), control = true)
             return
         }
@@ -320,7 +329,11 @@ class AaSession(
             CH_SENSOR -> sensor(t, m)
             CH_INPUT -> if (m.id == BINDING_REQUEST) t.send(CH_INPUT, BINDING_RESPONSE, Pb().int(1, 0).toBytes())
             CH_MEDIA_STATUS -> mediaStatus(m)
-            CH_NAV -> nav?.let { n -> runCatching { n.apply(m.id, m.pb()) } }
+            CH_NAV -> nav?.let { n ->
+                // First message of each kind goes to the connection log: which turn-by-turn form this phone uses.
+                if (navSeen.add(m.id)) log("Turn-by-turn: ${navName(m.id)} (0x${Integer.toHexString(m.id)})")
+                runCatching { n.apply(m.id, m.pb()) }.onFailure { log("Turn-by-turn message unreadable: ${it.message}") }
+            }
             CH_PHONE -> if (m.id == PHONE_STATUS) call?.let { c -> runCatching { c.apply(m.pb()) } }
         }
     }

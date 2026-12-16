@@ -1225,6 +1225,12 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 var wasActive = false
                 while (isActive) {
                     val n = c.turn
+                    // The dash's gold band: the road of the next turn instead of "OpenDash" (once per change: a new
+                    // route card resets the turn figures, which are sent again just below).
+                    if (n.active && n.road.isNotBlank() && n.road != lastAaRoad) {
+                        lastAaRoad = n.road
+                        session.updateRouteCard(n.road)
+                    }
                     if (n.active && n.distanceMeters >= 0) {
                         val (pv, pu) = toDashDistance(n.distanceMeters.toDouble())
                         val (tv, tu) = toDashDistance(maxOf(n.remainingMeters, 0).toDouble())
@@ -1233,6 +1239,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                         wasActive = true
                     } else if (wasActive) {
                         session.clearNavInfo()
+                        session.updateRouteCard("")
+                        lastAaRoad = ""
                         wasActive = false
                     }
                     // Caller on the dash's own call card while Android Auto reports a call.
@@ -1315,6 +1323,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
     private var aaRestartJob: kotlinx.coroutines.Job? = null
     private var lastAaCaller: String? = null
+    private var lastAaRoad = ""
 
     /** Touch from the Android Auto preview, in dash pixels (526x300): 0 down, 1 up, 2 move. */
     fun touchAndroidAuto(action: Int, x: Float, y: Float) { aa?.touchDash(action, x, y) }
