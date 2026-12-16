@@ -137,6 +137,9 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private val _aaState = MutableStateFlow<com.example.opendash.aa.AaController.State?>(null)
     /** Android Auto connection state while the dash runs in Android Auto mode; null otherwise. */
     val androidAutoState = _aaState.asStateFlow()
+    private val _aaLog = MutableStateFlow<List<String>>(emptyList())
+    /** Android Auto connection steps (Dash view → Connection log). */
+    val androidAutoLog = _aaLog.asStateFlow()
     private var mediaObserveJob: Job? = null
     private var lastTrackTitle: String? = null
     @Volatile private var showMediaOverlayUntilMs = 0L
@@ -1211,6 +1214,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
             launch { c.preview.collect { if (it != null) _previewFrame.value = it } }
+            launch { c.log.collect { _aaLog.value = it } }
         }
         c.start()
     }

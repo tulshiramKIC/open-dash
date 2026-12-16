@@ -33,6 +33,11 @@ class AaSession(
     private val night: () -> Boolean,
     private val onVideo: (ByteArray, Int, Int) -> Unit,
     private val onStarted: () -> Unit = {},
+    /** Step-by-step connection log for the rider (Dash view → Connection log). */
+    private val log: (String) -> Unit = {},
+    /** 0 = everything; 1 = no session flags / display name; 2 = WayFindR's exact proven setup
+     *  (no VideoConfig field 11; the caller also passes the classic geometry). */
+    private val compat: Int = 0,
 ) {
     companion object {
         private const val TAG = "AaSession"
@@ -140,6 +145,7 @@ class AaSession(
         val t = AaTransport(socket)
         transport = t
         DebugLog.i(TAG) { "connected to the head unit server on port ${options.husPort}" }
+        log("Connected to the head unit server (port ${options.husPort}), setup level $compat")
         try {
             t.send(CH_CONTROL, VERSION_REQUEST, byteArrayOf(0, 1, 0, 1), encrypt = false)
             while (true) handle(t.receive())
@@ -148,6 +154,7 @@ class AaSession(
             timers.shutdownNow()
             t.close()
             DebugLog.i(TAG) { "session ended after $videoFrames video frames" }
+            log("Session ended after $videoFrames video frames")
         }
     }
 
@@ -205,6 +212,7 @@ class AaSession(
     private fun handle(m: AaMessage) {
         val t = transport ?: return
         if (m.control && m.id == CHANNEL_OPEN_REQUEST) {
+            if (m.channel == CH_VIDEO) log("Android Auto opened the video channel")
             t.send(m.channel, CHANNEL_OPEN_RESPONSE, Pb().int(1, 0).toBytes(), control = true)
             return
         }
@@ -227,6 +235,7 @@ class AaSession(
                 val minor = ((d[o + 2].toInt() and 0xFF) shl 8) or (d[o + 3].toInt() and 0xFF)
                 val mismatch = m.size >= 6 && d[o + 4].toInt() != 0
                 DebugLog.i(TAG) { "phone protocol $major.$minor${if (mismatch) " (MISMATCH)" else ""}" }
+                log("Android Auto protocol $major.$minor${if (mismatch) " — version mismatch" else ""}")
                 if (mismatch) throw IllegalStateException("protocol version mismatch")
                 t.beginHandshake()
                 t.handshakeStep(null)?.let { t.send(CH_CONTROL, SSL_HANDSHAKE, it, encrypt = false) }
@@ -234,9 +243,16 @@ class AaSession(
             SSL_HANDSHAKE -> {
                 val reply = t.handshakeStep(m.data.copyOfRange(m.offset, m.data.size))
                 if (reply != null && reply.isNotEmpty()) t.send(CH_CONTROL, SSL_HANDSHAKE, reply, encrypt = false)
-                if (t.encrypted) t.send(CH_CONTROL, AUTH_COMPLETE, Pb().int(1, 0).toBytes(), encrypt = false)
+                if (t.encrypted) {
+                    log("Encryption handshake done")
+                    t.send(CH_CONTROL, AUTH_COMPLETE, Pb().int(1, 0).toBytes(), encrypt = false)
+                }
             }
-            SERVICE_DISCOVERY_REQUEST -> t.send(CH_CONTROL, SERVICE_DISCOVERY_RESPONSE, serviceDiscovery().toBytes())
+            SERVICE_DISCOVERY_REQUEST -> {
+                val req = m.pb()
+                log("Android Auto asked what this head unit offers (${req.str(4).ifBlank { "phone" }} ${req.str(5)})")
+                t.send(CH_CONTROL, SERVICE_DISCOVERY_RESPONSE, serviceDiscovery().toBytes())
+            }
             PING_REQUEST -> t.send(CH_CONTROL, PING_RESPONSE, Pb().int(1, m.pb().long(1)).toBytes())
             NAVIGATION_FOCUS_REQUEST -> t.send(CH_CONTROL, NAVIGATION_FOCUS_RESPONSE, Pb().int(1, 2).toBytes())
             AUDIO_FOCUS_REQUEST -> {
@@ -244,6 +260,7 @@ class AaSession(
                 t.send(CH_CONTROL, AUDIO_FOCUS_RESPONSE, Pb().int(1, state).toBytes())
             }
             SHUTDOWN_REQUEST -> {
+                log("Android Auto ended the session (reason ${m.pb().int(1)})")
                 runCatching { t.send(CH_CONTROL, SHUTDOWN_RESPONSE, ByteArray(0)) }
                 throw IllegalStateException("phone ended the session")
             }
@@ -258,6 +275,7 @@ class AaSession(
         val sensors = Pb().msg(1, Pb().int(1, SENSOR_DRIVING_STATUS)).msg(1, Pb().int(1, SENSOR_NIGHT))
         val keys = listOf(KEY_HOME, KEY_BACK, 19, 20, 21, 22, 23, KEY_SEARCH, KEY_PLAY_PAUSE, KEY_NEXT, KEY_PREVIOUS,
             KEY_MEDIA, KEY_NAVIGATION, KEY_TEL, KEY_SCROLL_WHEEL)
+            .filter { compat < 2 || it != KEY_SEARCH }   // level 2: WayFindR's exact key list
         val input = Pb().apply { keys.forEach { int(1, it) } }.msg(2, Pb().int(1, g.uiWidth).int(2, g.uiHeight))
         val mic = Pb().int(1, 1).msg(2, audioConfig)
         val systemAudio = Pb().int(1, 1).int(2, 2).msg(3, audioConfig).bool(5, true)
@@ -283,9 +301,9 @@ class AaSession(
             .str(10, "0.1")
             .bool(11, false)
             .bool(12, false)
-            .str(14, "OpenDash")   // display_name: how Android Auto lists this head unit
             .apply {
-                if (options.ownStatusStrip) int(13, SESSION_HU_CLOCK or SESSION_HU_SIGNAL or SESSION_HU_BATTERY)
+                if (compat == 0) str(14, "OpenDash")   // display_name: how Android Auto lists this head unit
+                if (compat == 0 && options.ownStatusStrip) int(13, SESSION_HU_CLOCK or SESSION_HU_SIGNAL or SESSION_HU_BATTERY)
             }
     }
 
@@ -305,9 +323,10 @@ class AaSession(
                 sessions[CH_VIDEO] = m.pb().int(1)
                 connected = true
                 DebugLog.i(TAG) { "video started" }
+                log("Video started")
                 onStarted()
             }
-            AV_STOP -> DebugLog.i(TAG) { "video stopped after $videoFrames frames" }
+            AV_STOP -> { DebugLog.i(TAG) { "video stopped after $videoFrames frames" }; log("Android Auto stopped the video") }
             VIDEO_FOCUS_REQUEST -> sendVideoFocus(t)
             AV_MEDIA_WITH_TIMESTAMP, AV_MEDIA -> {
                 val skip = if (m.id == AV_MEDIA_WITH_TIMESTAMP) 8 else 0
@@ -319,6 +338,7 @@ class AaSession(
     }
 
     private fun onFirstFrame() {
+        log("First Android Auto picture received")
         val key = when (options.launch) { "maps" -> KEY_NAVIGATION; "media" -> KEY_MEDIA; else -> return }
         // Android Auto opens its home screen first; once it has settled, open the app full screen.
         timers.schedule({ pressKey(key) }, 3, TimeUnit.SECONDS)

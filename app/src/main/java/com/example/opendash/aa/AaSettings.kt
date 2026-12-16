@@ -109,6 +109,10 @@ object AaSettings {
         )
     }
 
+    /** Setup level Android Auto last accepted (see AaSession.compat). */
+    fun workingCompat(): Int = prefs?.getInt("compat_level", 0)?.coerceIn(0, 2) ?: 0
+    fun setWorkingCompat(level: Int) { prefs?.edit()?.putInt("compat_level", level)?.apply() }
+
     fun setMode(m: StreamMode) {
         _mode.value = m
         prefs?.edit()?.putString("mode", m.name)?.apply()

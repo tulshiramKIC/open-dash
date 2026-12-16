@@ -57,7 +57,19 @@ class AaController(
 
     private val app = context.applicationContext
     val options: AaOptions = AaSettings.options.value
-    val geometry: AaGeometry = options.geometry()
+    /** Layout of the current session (WayFindR's classic one at setup level 2). */
+    @Volatile var geometry: AaGeometry = options.geometry()
+        private set
+
+    /** Connection steps, newest last (Dash view → Connection log). */
+    private val _log = MutableStateFlow<List<String>>(emptyList())
+    val log: StateFlow<List<String>> = _log.asStateFlow()
+    private val clockFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    private fun note(msg: String) {
+        val line = "${clockFmt.format(java.util.Date())}  $msg"
+        _log.value = (_log.value + line).takeLast(40)
+        DebugLog.i(TAG) { msg }
+    }
     private val nowPlaying = AaNowPlaying()
 
     private val _state = MutableStateFlow(State(Status.STARTING))
@@ -122,6 +134,10 @@ class AaController(
 
     private fun loop() {
         var backoff = 2_000L
+        // Start at the setup level that last worked; step down after a session that ends before
+        // any video (Android Auto refused something), back to 0 after 3 levels.
+        var level = AaSettings.workingCompat()
+        var refusedAtLevel = 0
         // The decoder needs the compositor's surface, made on the GL thread at start.
         try {
             var waited = 0
@@ -130,19 +146,48 @@ class AaController(
         if (!pipeline.ready) DebugLog.w(TAG) { "video pipeline not ready after 5 s" }
         while (running) {
             _state.value = State(Status.CONNECTING)
+            geometry = if (level >= 2) AaLayout.classic(options.leftSeat) else options.geometry()
+            var started = false
+            var reached = false   // the socket connected: the server is there
             val s = AaSession(options, geometry, nowPlaying, night,
                 onVideo = { d, o, l -> pipeline.feed(d, o, l) },
-                onStarted = { backoff = 2_000L; _state.value = State(Status.RUNNING) })
+                onStarted = {
+                    started = true
+                    backoff = 2_000L
+                    _state.value = State(Status.RUNNING)
+                    AaSettings.setWorkingCompat(level)
+                },
+                log = { reached = true; note(it) },
+                compat = level)
             session = s
+            // Android Auto may also go silent instead of hanging up: give up after 15 s without video.
+            val watchdog = runCatching {
+                timers.schedule({
+                    if (!started && session === s) { note("No video within 15 s, closing"); s.close() }
+                }, 15, TimeUnit.SECONDS)
+            }.getOrNull()
             try {
                 pipeline.startDecoder()
                 s.run()
+            } catch (e: java.net.ConnectException) {
+                if (running) note("Head unit server not reachable on port ${options.husPort}: start it in Android Auto")
+                if (running) _state.value = State(Status.WAITING, "server off")
             } catch (e: Exception) {
-                if (running) DebugLog.w(TAG) { "session: ${e.message}" }
+                if (running) note("Stopped: ${e.message ?: e.javaClass.simpleName}")
                 if (running) _state.value = State(Status.WAITING, e.message ?: "")
             } finally {
+                watchdog?.cancel(false)
                 session = null
                 pipeline.stopDecoder()
+            }
+            if (running && reached && !started) {
+                // Connected but no video: try a simpler setup next time.
+                if (++refusedAtLevel >= 1) {
+                    level = (level + 1) % 3
+                    refusedAtLevel = 0
+                    note("No video from Android Auto; retrying with setup level $level" +
+                        if (level == 2) " (WayFindR's tested layout)" else "")
+                }
             }
             if (!running) break
             try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }

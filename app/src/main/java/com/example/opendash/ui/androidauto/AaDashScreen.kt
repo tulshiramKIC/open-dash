@@ -53,6 +53,7 @@ internal fun AaDashScreen(vm: DashViewModel) {
     val ui by vm.ui.collectAsState()
     val aaState by vm.androidAutoState.collectAsState()
     val frame by vm.previewFrame.collectAsState()
+    val aaLog by vm.androidAutoLog.collectAsState()
     val hus = rememberHusRunning()
     val connect = rememberDashConnect(vm)
     val dashOn = ui.stage == ConnStage.STREAMING
@@ -102,6 +103,27 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 if (!hus) FilledTonalButton(onClick = { startHeadUnitServer(context) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp)); Text("Start head unit server")
+                }
+            }
+        }
+
+        AaSectionTitle("Connection log")
+        AaCard {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                if (aaLog.isEmpty()) Text("Nothing yet. Android Auto starts when this mode is open.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                aaLog.takeLast(14).forEach {
+                    Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 1.dp))
+                }
+                if (aaLog.isNotEmpty()) Row(Modifier.padding(top = 6.dp)) {
+                    androidx.compose.material3.TextButton(onClick = {
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("OpenDash Android Auto log",
+                            (listOf("OpenDash ${com.example.opendash.BuildConfig.VERSION_NAME} Android Auto log") + aaLog).joinToString("\n")))
+                        android.widget.Toast.makeText(context, "Log copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy log") }
+                    androidx.compose.material3.TextButton(onClick = { vm.restartAndroidAuto() }) { Text("Retry now") }
                 }
             }
         }
