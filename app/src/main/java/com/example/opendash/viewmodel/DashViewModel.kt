@@ -532,6 +532,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) {
             location.start()
             startRecording()
+        } else {
+            ensureAndroidAuto()
         }
 
         // We must know the EXACT dash SSID before connecting — the dash validates it inside
@@ -1228,14 +1230,24 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Android Auto mode UI visible: run Android Auto for the preview. */
     fun startAndroidAutoPreview() {
+        aaStopJob?.cancel(); aaStopJob = null
         aaPreviewWanted = true
         ensureAndroidAuto()
     }
 
+    private var aaStopJob: Job? = null
+
     /** Android Auto mode UI gone: stop Android Auto unless the dash is streaming it. */
     fun stopAndroidAutoPreview() {
         aaPreviewWanted = false
-        if (aaSink == null) stopAndroidAuto()
+        // After Turn on, Android Auto keeps running in the background (with the dash keep-alive
+        // service) until Turn off, even before the dash itself has connected. Otherwise wait a
+        // little: leaving OpenDash for a moment (Android Auto's screen) mustn't restart everything.
+        aaStopJob?.cancel()
+        aaStopJob = viewModelScope.launch {
+            delay(20_000)
+            if (!aaPreviewWanted && aaSink == null && !userWantsConnection) stopAndroidAuto()
+        }
     }
 
     private fun startAndroidAutoStream(onEncoded: (ByteArray, Boolean) -> Unit) {

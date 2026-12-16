@@ -49,6 +49,8 @@ class AaController(
     }
 
     companion object {
+        /** When Android Auto was last woken (elapsedRealtime), shared by every controller. */
+        @Volatile private var lastWakeAt = 0L
         private const val TAG = "AaController"
         private const val DOCK_TIMEOUT_MS = 6_000L
         private const val DOCK_SLOT = 30f
@@ -153,6 +155,11 @@ class AaController(
      * settings screen brings it back. OpenDash then tries to return to the front.
      */
     private fun wakeAndroidAuto() {
+        // At most once every 2 minutes (across restarts): opening Android Auto sends OpenDash to
+        // the background, and repeating it bounced the rider between the two apps.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastWakeAt != 0L && now - lastWakeAt < 120_000) return
+        lastWakeAt = now
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         main.post {
             val host = AaSelfMode.host
