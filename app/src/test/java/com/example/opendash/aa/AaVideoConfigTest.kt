@@ -35,4 +35,12 @@ class AaVideoConfigTest {
         val m = PbMsg(Pb().int(2, (-1).toLong()).toBytes())
         assertEquals(-1, m.int(2))
     }
+
+    @Test fun autoSendsRoundTopCorners() {
+        val ui = PbMsg(AaSession.videoConfig(AaLayout.adaptive(150), theme = 0).toBytes()).msg(11)!!
+        val c = ui.msg(8)!!.msg(1)!!
+        assertEquals(228, c.int(1)); assertEquals(228, c.int(2))   // top-left, top-right: half the 456 px height
+        assertEquals(0, c.int(3)); assertEquals(0, c.int(4))
+        assertNull(PbMsg(AaSession.videoConfig(AaLayout.dome(150), theme = 0).toBytes()).msg(11)!!.msg(8))
+    }
 }

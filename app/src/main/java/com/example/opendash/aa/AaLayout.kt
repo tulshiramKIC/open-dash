@@ -71,6 +71,11 @@ data class AaGeometry(
     val blurFill: Boolean,
     /** Safe area in dash pixels (DOME only), for drawing and tests. */
     val safeDash: AaRectF?,
+    /**
+     * The screen's rounded-corner radii in UI-area pixels (top-left, top-right, bottom-left, bottom-right), sent as
+     * VideoConfig 11 → 8 (blended UI config) → 1: how a car with a rounded screen tells the redesign about its shape.
+     */
+    val cornerRadii: List<Int>? = null,
 ) {
     /** Android Auto's UI (and touch) area inside the 800x480 frame. */
     val uiLeft get() = margins.left
@@ -221,7 +226,11 @@ object AaLayout {
             val half = if (r * r > dy * dy) sqrt(r * r - dy * dy) else 0f
             left = maxOf(AUTO_SIDE, ceil((glass.cx - half) / toDash).toInt())
         }
-        return base.copy(contentInsets = AaInsets(top = top, bottom = 0, left = left, right = AUTO_SIDE), safeDash = null)
+        // The dome's top is round: tell the redesign so (largest radius a corner of the UI area can have, half its
+        // height), the way a round-screened car does. The bottom edge of the frame is fully visible: no radius.
+        val r = base.uiHeight / 2
+        return base.copy(contentInsets = AaInsets(top = top, bottom = 0, left = left, right = AUTO_SIDE), safeDash = null,
+            cornerRadii = listOf(r, r, 0, 0))
     }
 
     /**

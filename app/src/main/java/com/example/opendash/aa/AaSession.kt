@@ -122,6 +122,10 @@ class AaSession(
                 .msg(2, insets(g.contentInsets))
                 .msg(3, insets(g.contentInsets))
                 .int(4, theme.coerceIn(0, 2))
+                .apply {
+                    // 8: blended UI config → 1: display corner radii (top-left, top-right, bottom-left, bottom-right).
+                    g.cornerRadii?.let { c -> msg(8, Pb().msg(1, Pb().int(1, c[0]).int(2, c[1]).int(3, c[2]).int(4, c[3]))) }
+                }
         }
 
         /** VideoConfig: 800x480, 30 fps (WayFindR's proven values), margins, DPI, field 11. */
