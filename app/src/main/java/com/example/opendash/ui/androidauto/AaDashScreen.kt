@@ -1,6 +1,9 @@
 package com.example.opendash.ui.androidauto
 
 import androidx.compose.foundation.Image
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,11 +70,33 @@ internal fun AaDashScreen(vm: DashViewModel) {
 
     AaPage("Dash", trailing = {
         val running = dashOn || dashBusy
-        Button(
-            onClick = { if (running) vm.disconnect() else connect() },
-            colors = if (running) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                     else ButtonDefaults.buttonColors(containerColor = AaAccent),
-        ) { Text(if (running) "Turn off" else "Turn on") }
+        // OpenDash's own pill (as on Home's "Connect dash"): label + lime circle; the circle goes red to turn off.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .clickable { if (running) vm.disconnect() else connect() }
+                .padding(start = 18.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+        ) {
+            Text(
+                when { dashOn -> "Turn off"; dashBusy -> "Connecting"; else -> "Turn on" },
+                color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                fontFamily = com.example.opendash.ui.theme.AppFont,
+            )
+            Spacer(Modifier.width(12.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(38.dp).clip(CircleShape)
+                    .background(if (running) MaterialTheme.colorScheme.error else com.example.opendash.ui.theme.Lime),
+            ) {
+                Icon(
+                    if (running) com.example.opendash.ui.OpenDashIcons.X else com.example.opendash.ui.OpenDashIcons.Power,
+                    null, tint = if (running) MaterialTheme.colorScheme.onError else com.example.opendash.ui.theme.Ink,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).background(Color(0xFF07090A))

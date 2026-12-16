@@ -27,8 +27,8 @@ class AaLayoutTest {
 
     @Test fun wideSafeAreaMatchesTheWorkedNumbers() {
         val g = AaLayout.dome(110, AaSafeShape.WIDE)
-        // Safe area x 70–456, y 104–294 on the dash (10 px corner pad) → 159, 10, 107, 107 in Android Auto px.
-        assertEquals(AaInsets(159, 10, 107, 107), g.contentInsets)
+        // Safe area x 87–440, y 84–294 on the dash (10 px corner pad) → 128, 10, 132, 132 in Android Auto px.
+        assertEquals(AaInsets(128, 10, 132, 132), g.contentInsets)
         assertTrue(cornersInside(g.safeDash!!))
     }
 

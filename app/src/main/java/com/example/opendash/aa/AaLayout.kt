@@ -104,7 +104,7 @@ object AaLayout {
 
     /** Width/height cap of the SQUARE safe area. */
     const val SQUARE_ASPECT = 1.43f
-    const val DEFAULT_TOP_WIDE = 104
+    const val DEFAULT_TOP_WIDE = 84   // 353x210 (was 104: 386x190): taller, still wider than Tall
     const val DEFAULT_TOP_SQUARE = 80
     /** Just under OpenDash's clock pill (y 14–34). */
     const val DEFAULT_TOP_TALL = 64   // ~314x230: the side bar's icons fit, cards stay readable
