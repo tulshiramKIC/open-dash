@@ -181,13 +181,16 @@ object AaLayout {
     /**
      * MAP shape: Android Auto lays out on its whole 800x480 picture with content insets of 0 on the top and left,
      * so its side bar (left strip) and Maps' turn card (top strip) sit where the dash never looks. Only the part
-     * from (MAP_CROP_X, MAP_CROP_Y) to the bottom-right goes to the dash: the map, slightly zoomed (x0.81 vs x0.66).
+     * below the turn-card strip (scaled with the density) goes to the dash: the map, slightly zoomed.
      * The right/bottom insets keep Maps' buttons and ETA bar inside the visible dome.
      */
     fun mapOnly(dpi: Int): AaGeometry {
-        val w = SRC_W - MAP_CROP_X
-        val h = (w * DASH_H / DASH_W.toFloat()).roundToInt()
-        val crop = AaRect(MAP_CROP_X, SRC_H - h, w, h)
+        // Hide just Maps' turn card: its strip scales with the density (109 px at 150 dpi). A smaller density
+        // means a shorter strip, so a wider crop: the map and the bottom bar are zoomed less, not only drawn smaller.
+        val hideTop = ceil(MAP_TOP_AT_150 * dpi / 150.0).toInt()
+        val h = SRC_H - hideTop
+        val w = (h * DASH_W / DASH_H.toFloat()).roundToInt().coerceAtMost(SRC_W)
+        val crop = AaRect(SRC_W - w, SRC_H - h, w, h)
         return AaGeometry(
             mode = AaLayoutMode.DOME,
             dpi = dpi,
@@ -196,7 +199,7 @@ object AaLayout {
             margins = AaInsets(0, 0, 0, 0),
             // left 230: with the redesign's bottom taskbar there is no side bar, and Maps' ETA panel sits at the
             // left of the content; 230 keeps it clear of the dome's curved edge (visible from ~x 207 here).
-            contentInsets = AaInsets(top = 0, bottom = 10, left = MAP_LEFT_INSET, right = 85),
+            contentInsets = AaInsets(top = 0, bottom = 10, left = crop.x + MAP_LEFT_PAD, right = 85),
             sendUiConfig = true,
             crop = crop,
             dst = AaRect(0, 0, DASH_W, DASH_H),
@@ -247,8 +250,9 @@ object AaLayout {
     const val AUTO_SIDE = 52
 
     /** Left strip (side bar) hidden by the MAP shape, in Android Auto px; the top strip follows from the aspect. */
-    const val MAP_CROP_X = 150
-    const val MAP_LEFT_INSET = 230
+    const val MAP_TOP_AT_150 = 109
+    /** Content starts this far right of the crop's left edge: Maps' ETA panel clear of the dome's curve. */
+    const val MAP_LEFT_PAD = 80
 
     /**
      * WayFindR Dash Bridge's layout, measured on the bike (DPI 110, margins 240x180): the map and

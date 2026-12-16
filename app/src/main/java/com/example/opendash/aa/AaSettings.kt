@@ -15,7 +15,7 @@ enum class DockMode { ALWAYS, ON_DEMAND, OFF }
 /** Everything the Android Auto mode needs, read once per Android Auto connection. */
 data class AaOptions(
     val layout: AaLayoutMode = AaLayoutMode.DOME,
-    val shape: AaSafeShape = AaSafeShape.AUTO,
+    val shape: AaSafeShape = AaSafeShape.MAP,
     /** Top edge of the safe area in dash px; 0 = the shape's default. */
     val safeTop: Int = 0,
     val dpi: Int = 150,   // big enough to read, small enough to leave map around the cards
@@ -99,12 +99,12 @@ object AaSettings {
                 if (v !in listOf(130, 150, 180) || (v == 180 && ver < 3)) d.dpi else v },
             // Wide or Tall only; anything older (Square, unset) gets the default.
             // 1.3.23: Auto is the default; a Tall that was only ever the old default moves to it.
-            shape = when (p.getString("shape", null)) {
+            shape = if (p.getInt("defaults_v", 1) < 5) d.shape else when (p.getString("shape", null)) {
                 "WIDE" -> AaSafeShape.WIDE; "MAP" -> AaSafeShape.MAP; "AUTO" -> AaSafeShape.AUTO
                 "TALL" -> if (p.getInt("defaults_v", 1) >= 4) AaSafeShape.TALL else d.shape
                 else -> d.shape
             },
-            ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
+            ownStatusStrip = false,   // OpenDash's clock pill removed: Android Auto shows its own clock
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
             dock = DockMode.OFF,
         )
@@ -133,7 +133,7 @@ object AaSettings {
         _options.value = o
         prefs?.edit()?.apply {
             putString("layout", o.layout.name); putString("shape", o.shape.name)
-            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 4)
+            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 5)
             putInt("theme", o.theme); putBoolean("own_status", o.ownStatusStrip); putString("dock", o.dock.name)
             putString("launch", o.launch); putInt("hus_port", o.husPort); putString("connection", o.connection); putInt("fps", o.fps)
             putInt("bitrate", o.bitrate); putBoolean("keep_joystick", o.keepJoystickAlive)

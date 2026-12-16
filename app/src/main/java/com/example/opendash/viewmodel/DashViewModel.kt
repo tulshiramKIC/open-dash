@@ -1263,12 +1263,22 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     /** Re-applies Android Auto settings now (restarts its session), dash connected or not. */
     fun restartAndroidAuto() {
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
-        val sink = aaSink
-        stopAndroidAuto()
-        ensureAndroidAuto()
-        aaSink = sink
-        aa?.requestKeyFrame()
+        // Off the UI thread (closing the session and the video pipeline blocks), and debounced so quick taps on
+        // the settings' selectors give one restart, not several.
+        aaRestartJob?.cancel()
+        aaRestartJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(250)
+            val sink = aaSink
+            val old = aa
+            aaStateJob?.cancel(); aaStateJob = null
+            aa = null
+            withContext(Dispatchers.IO) { old?.stop() }
+            ensureAndroidAuto()
+            aaSink = sink
+            aa?.requestKeyFrame()
+        }
     }
+    private var aaRestartJob: kotlinx.coroutines.Job? = null
 
     /** Touch from the Android Auto preview, in dash pixels (526x300): 0 down, 1 up, 2 move. */
     fun touchAndroidAuto(action: Int, x: Float, y: Float) { aa?.touchDash(action, x, y) }

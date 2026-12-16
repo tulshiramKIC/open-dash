@@ -32,8 +32,10 @@ object AaTurnCard {
 
     /** Nothing is drawn while there is no active guidance (or it went stale). */
     fun draw(c: Canvas, w: Int, nav: AaNav, clockShown: Boolean) {
-        if (!nav.active || System.currentTimeMillis() - nav.updatedAt > STALE_MS) return
-        val top = if (clockShown) 38f else 16f
+        // Shown from the first guidance message until Android Auto says guidance ended (or the session ends):
+        // Maps sends nothing new while you stand still, so no timeout.
+        if (!nav.active) return
+        val top = if (clockShown) 38f else 14f
         val r = RectF(w / 2f - W / 2, top, w / 2f + W / 2, top + H)
         c.drawRoundRect(r, 14f, 14f, bg)
 
@@ -107,5 +109,4 @@ object AaTurnCard {
         head(c, cx + 5f, cy - 9f, 60f)
     }
 
-    private const val STALE_MS = 15_000L
 }

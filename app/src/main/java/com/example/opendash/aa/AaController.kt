@@ -382,8 +382,7 @@ class AaController(
 
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {
         if (dockOpen && System.currentTimeMillis() - lastInputAt > DOCK_TIMEOUT_MS) dockOpen = false
-        if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, options.ownStatusStrip)
-        if (options.ownStatusStrip) drawStatusStrip(c, w)
+        if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, clockShown = false)
         when (options.dock) {
             DockMode.ALWAYS -> drawDock(c, w, h)
             DockMode.ON_DEMAND -> if (dockOpen) drawDock(c, w, h)

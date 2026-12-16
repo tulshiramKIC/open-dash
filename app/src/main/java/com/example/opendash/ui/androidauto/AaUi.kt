@@ -123,6 +123,7 @@ internal fun AaChoice(title: String, sub: String?, icon: ImageVector, options: L
                 selected = i == selected,
                 onClick = { onSelect(i) },
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                icon = {},   // no check mark: it squeezed four labels; the fill shows the choice
             ) { Text(label, fontSize = 13.sp, maxLines = 1) }
         }
     }

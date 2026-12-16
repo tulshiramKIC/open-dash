@@ -88,15 +88,17 @@ class AaLayoutTest {
         assertEquals((10 to 20) to (30 to 40), AaOptions(zoomIn = "10,20", zoomOut = "30,40").zoomPoints())
     }
 
-    @Test fun mapShapeHidesTheLeftAndTopStripsAndKeepsTheDashAspect() {
-        val g = AaLayout.mapOnly(150)
-        assertEquals(AaLayout.MAP_CROP_X, g.crop.x)
-        assertTrue(g.crop.y >= 100)                                   // Maps' turn card (~96 px) above it
-        assertEquals(AaLayout.SRC_W, g.crop.x + g.crop.w)
-        assertEquals(AaLayout.SRC_H, g.crop.y + g.crop.h)
-        assertEquals(526f / 300f, g.crop.w.toFloat() / g.crop.h, 0.01f)
-        assertEquals(AaInsets(0, 10, AaLayout.MAP_LEFT_INSET, 85), g.contentInsets)
-        assertEquals(800, g.uiWidth); assertEquals(480, g.uiHeight)
+    @Test fun mapShapeHidesTheTurnCardStripAndKeepsTheDashAspect() {
+        for (dpi in listOf(130, 150, 180)) {
+            val g = AaLayout.mapOnly(dpi)
+            assertEquals(AaLayout.SRC_W, g.crop.x + g.crop.w)
+            assertEquals(AaLayout.SRC_H, g.crop.y + g.crop.h)
+            assertEquals(526f / 300f, g.crop.w.toFloat() / g.crop.h, 0.01f)
+            assertTrue(g.crop.y >= 109 * dpi / 150)                       // the turn card's strip is hidden
+            assertEquals(g.crop.x + AaLayout.MAP_LEFT_PAD, g.contentInsets.left)
+        }
+        // Smaller density, wider crop: less zoom on the map and the bar.
+        assertTrue(AaLayout.mapOnly(130).crop.w > AaLayout.mapOnly(150).crop.w)
     }
 
     @Test fun navParsesStateAndPosition() {

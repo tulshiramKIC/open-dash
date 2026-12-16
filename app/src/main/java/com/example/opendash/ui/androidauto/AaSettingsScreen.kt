@@ -99,13 +99,8 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 AaSafeShape.MAP -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
                 AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music, edges kept inside the glass"
                 else -> "Tall: whole side bar fits, cards a bit narrower"
-            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).coerceAtLeast(1)) { i ->
+            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).coerceAtLeast(2)) { i ->
                 set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()
-            }
-            AaDivider()
-            AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome",
-                onClick = { set { it.copy(ownStatusStrip = !it.ownStatusStrip) } }) {
-                Switch(o.ownStatusStrip, { v -> set { it.copy(ownStatusStrip = v) } })
             }
             AaDivider()
             AaListRow(Icons.Rounded.Gamepad, "Keep joystick alive", "Arrow in the dash's turn circle so the joystick keeps working",
