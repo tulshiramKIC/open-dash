@@ -115,8 +115,6 @@ class AaSession(
 
         const val SENSOR_NIGHT = 10
         const val SENSOR_DRIVING_STATUS = 13
-        /** CAR_SPEED: the vehicle speed Maps uses while driving (speed-based zoom); m/s x 1000. */
-        const val SENSOR_SPEED = 3
 
         // Android Auto's own buttons (aasdk ButtonCode) and Android key codes.
         const val KEY_SCROLL_WHEEL = 0x10000
@@ -290,18 +288,6 @@ class AaSession(
         AaNav.STATE -> "route state"; AaNav.POSITION -> "position"; else -> "other"
     }
 
-    @Volatile private var speedStarted = false
-    @Volatile private var lastSpeedMps = 0f
-    private fun speedEvent(mps: Float) = Pb().msg(SENSOR_SPEED, Pb().int(1, (mps * 1000f).toInt().coerceAtLeast(0)))
-
-    /** The bike's speed (phone GPS), once Android Auto has asked for the speed sensor. */
-    fun updateSpeed(mps: Float) {
-        lastSpeedMps = mps
-        val t = transport ?: return
-        if (!connected || !speedStarted) return
-        runCatching { t.send(CH_SENSOR, SENSOR_EVENT, speedEvent(mps).toBytes()) }
-    }
-
     /** Day/night for Android Auto's theme; sent only when it changes. */
     fun updateNight(on: Boolean) {
         val t = transport ?: return
@@ -385,7 +371,6 @@ class AaSession(
         val audioConfig = Pb().int(1, 16000).int(2, 16).int(3, 1)
         val video = Pb().int(1, 3).bool(5, true).msg(4, videoConfig(g, options.theme))
         val sensors = Pb().msg(1, Pb().int(1, SENSOR_DRIVING_STATUS)).msg(1, Pb().int(1, SENSOR_NIGHT))
-            .apply { if (compat == 0) msg(1, Pb().int(1, SENSOR_SPEED)) }
         val keys = listOf(KEY_HOME, KEY_BACK, 19, 20, 21, 22, 23, KEY_SEARCH, KEY_PLAY_PAUSE, KEY_NEXT, KEY_PREVIOUS,
             KEY_MEDIA, KEY_NAVIGATION, KEY_TEL, KEY_SCROLL_WHEEL, KEY_CALL, KEY_ENDCALL)
             .filter { compat < 2 || (it != KEY_SEARCH && it != KEY_CALL && it != KEY_ENDCALL) }   // level 2: WayFindR's exact list
@@ -488,7 +473,6 @@ class AaSession(
         val event = when (type) {
             SENSOR_DRIVING_STATUS -> Pb().msg(13, Pb().int(1, 0))   // UNRESTRICTED
             SENSOR_NIGHT -> { val n = night(); nightSent = n; Pb().msg(10, Pb().bool(1, n)) }
-            SENSOR_SPEED -> { speedStarted = true; speedEvent(lastSpeedMps) }
             else -> return
         }
         t.send(CH_SENSOR, SENSOR_EVENT, event.toBytes())

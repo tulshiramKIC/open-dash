@@ -1206,7 +1206,6 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         if (aa != null) return
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
         val c = com.example.opendash.aa.AaController(getApplication(), { data, key -> aaSink?.invoke(data, key) },
-            speedMps = { location.location.value?.takeIf { it.hasSpeed() }?.speed },
             night = {
             when (com.example.opendash.data.NavSettings.mapMode.value) {
                 1 -> false
@@ -1216,7 +1215,6 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         })
         c.warmStart = warm
         aa = c
-        location.start()   // the bike's speed for Android Auto (Maps already has GPS on, so little extra cost)
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
             // Android Auto's next turn → the dash's own turn circle (icon, distance to turn, distance left),
@@ -1258,7 +1256,11 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private fun stopAndroidAuto() {
         aaStateJob?.cancel(); aaStateJob = null
         aa?.stop(); aa = null; _aaState.value = null
-        if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.LEGACY) location.stop()
+        // Leave the shared dash session as map mode expects it: drop what Android Auto put there
+        // (its road on the gold band, its turn, its caller, the joystick-keepalive arrow) — only those.
+        if (lastAaRoad.isNotEmpty()) { session.clearNavInfo(); session.updateRouteCard(""); lastAaRoad = "" }
+        if (lastAaCaller != null) { session.updateCall(null); lastAaCaller = null }
+        session.idleGlyph = com.example.opendash.dash.protocol.DashCommands.GLYPH_NONE
         aaSink = null
         if (session.state.value != DashState.STREAMING) _previewFrame.value = null
     }

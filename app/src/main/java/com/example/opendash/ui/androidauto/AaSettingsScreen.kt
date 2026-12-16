@@ -98,7 +98,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
             val shapes = listOf(AaSafeShape.MAP, AaSafeShape.AUTO)
             AaChoice("Shape", when (o.shape) {
                 AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music"
-                else -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
+                else -> "Map: Maps' turn card off the dash; the dash's own circle shows the turn"
             }, Icons.Rounded.CropSquare, listOf("Map", "Auto"), shapes.indexOf(o.shape).takeIf { it >= 0 } ?: 0) { i ->
                 set { it.copy(shape = shapes[i]) }; vm.restartAndroidAuto()
             }

@@ -31,8 +31,6 @@ class AaController(
     private val onEncoded: (ByteArray, Boolean) -> Unit,
     /** Day/night for Android Auto's theme. */
     private val night: () -> Boolean,
-    /** The bike's speed in m/s from the phone's GPS (null when unknown): Android Auto's vehicle speed. */
-    private val speedMps: () -> Float? = { null },
 ) {
     enum class Status { STARTING, WAITING, CONNECTING, RUNNING, STOPPED }
     data class State(val status: Status, val message: String = "")
@@ -114,8 +112,6 @@ class AaController(
             if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery optimized" else ", battery unrestricted")
         worker = Thread(::loop, "aa-session").apply { isDaemon = true; start() }
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
-        // Vehicle speed once a second, like a car's speed sensor: Maps' speed-based zoom and driving behaviour.
-        timers.scheduleWithFixedDelay({ runCatching { speedMps()?.let { session?.updateSpeed(it) } } }, 1, 1, TimeUnit.SECONDS)
     }
 
     private val kickLock = Object()
@@ -477,9 +473,7 @@ class AaController(
     /** Everything the overlay shows, as one string: the pipeline re-renders when it changes. */
     private fun overlayKey(): String {
         val menuOn = menuMode && System.currentTimeMillis() - menuSince <= MENU_IDLE_MS
-        val turn = if (options.shape == AaSafeShape.MAP && nav.active)
-            "${nav.maneuver}|${nav.roundaboutExit}|${nav.distanceLabel()}|${nav.road}|${nav.rerouting}" else ""
-        return "$turn|$menuOn|${callInfo.state}|${callInfo.caller}"
+        return "$menuOn|${callInfo.state}|${callInfo.caller}"
     }
 
     /** Incoming / ongoing call: caller and what the joystick does, top centre of the dome. */
@@ -515,7 +509,6 @@ class AaController(
 
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {
         notRunningSince = 0L   // Android Auto's picture is on screen
-        if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, clockShown = false)
         drawMenuTag(c, w, h)
         drawCallCard(c, w)
     }
