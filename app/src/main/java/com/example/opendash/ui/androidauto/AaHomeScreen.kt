@@ -77,7 +77,7 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
             title = vehicle.title,
             profileIcon = vehicle.profileIcon,
             conn = conn,
-            odometerKm = if (garageOn) garage.odometerKm else 0,
+            odometerKm = 0,   // no km pill in Android Auto mode
             pulseAlpha = pulseAlpha,
             onConnect = {
                 when (conn) {
@@ -88,11 +88,11 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
             modifier = Modifier.fillMaxSize(),
             tall = true,
         ) {
-            // Android Auto's side: in the open space above the km pill and Connect dash, same pill style.
+            // Android Auto's status: bottom-left, level with Connect dash (the km pill is gone).
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 14.dp, bottom = 80.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 190.dp, bottom = 21.dp),
             ) {
                 AaPill(
                     label = aaText(hus, aaState),

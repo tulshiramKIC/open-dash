@@ -363,7 +363,10 @@ class AaSession(
             .bool(12, false)
             .apply {
                 if (compat == 0) str(14, "OpenDash")   // display_name: how Android Auto lists this head unit
-                if (compat == 0 && options.ownStatusStrip) int(13, SESSION_HU_CLOCK or SESSION_HU_SIGNAL or SESSION_HU_BATTERY)
+                // Always: with these the redesign has no separate status bar at the top (its clock moves into the bottom
+                // bar). Without them that status bar eats height, the screen drops under 480 dp and Auto/Map lose
+                // the bottom bar for a side bar that falls off the dome (seen after OpenDash's own clock was removed).
+                if (compat == 0) int(13, SESSION_HU_CLOCK or SESSION_HU_SIGNAL or SESSION_HU_BATTERY)
             }
     }
 

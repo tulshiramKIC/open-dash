@@ -393,13 +393,20 @@ class AaController(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-    private fun waitingText(): Pair<String, String> = when (_state.value.status) {
-        Status.CONNECTING, Status.STARTING -> "Connecting to Android Auto" to "Phone: Android Auto, head unit server"
-        else -> "Waiting for Android Auto" to
-            "Start the head unit server. Turn off REau or other head unit apps: only one can connect"
+    /** Just "Connecting" on the dash; a hint only once it has taken longer than it should (after 25 s). */
+    private fun waitingText(): Pair<String, String> {
+        if (notRunningSince == 0L) notRunningSince = android.os.SystemClock.elapsedRealtime()
+        val since = notRunningSince
+        val slow = since != 0L && android.os.SystemClock.elapsedRealtime() - since > 25_000L
+        return "Connecting" to (if (slow) "Taking longer than usual: check Android Auto's head unit server is on" else "")
     }
 
+    /** When Android Auto last stopped showing video (0 while it shows it); the UI reads it for the same hint. */
+    @Volatile var notRunningSince = android.os.SystemClock.elapsedRealtime()
+        private set
+
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {
+        notRunningSince = 0L   // Android Auto's picture is on screen
         if (dockOpen && System.currentTimeMillis() - lastInputAt > DOCK_TIMEOUT_MS) dockOpen = false
         if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, clockShown = false)
         when (options.dock) {

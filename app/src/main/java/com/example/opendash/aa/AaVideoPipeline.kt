@@ -440,9 +440,11 @@ class AaVideoPipeline(
         Canvas(bmp).apply {
             drawColor(Color.rgb(0x10, 0x18, 0x20))
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 22f; textAlign = Paint.Align.CENTER }
-            drawText(title, WIDTH / 2f, 150f, p)
-            p.textSize = 14f; p.color = Color.rgb(0x9A, 0xA3, 0xAD)
-            drawText(hint, WIDTH / 2f, 178f, p)
+            drawText(title, WIDTH / 2f, if (hint.isEmpty()) 160f else 150f, p)
+            if (hint.isNotEmpty()) {
+                p.textSize = 14f; p.color = Color.rgb(0x9A, 0xA3, 0xAD)
+                drawText(hint, WIDTH / 2f, 178f, p)
+            }
         }
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waitingTex)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
