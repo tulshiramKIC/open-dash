@@ -87,4 +87,28 @@ class AaLayoutTest {
         assertEquals(AaLayout.classicZoom(true), AaOptions(layout = AaLayoutMode.CLASSIC).zoomPoints())
         assertEquals((10 to 20) to (30 to 40), AaOptions(zoomIn = "10,20", zoomOut = "30,40").zoomPoints())
     }
+
+    @Test fun mapShapeHidesTheLeftAndTopStripsAndKeepsTheDashAspect() {
+        val g = AaLayout.mapOnly(150)
+        assertEquals(AaLayout.MAP_CROP_X, g.crop.x)
+        assertTrue(g.crop.y >= 100)                                   // Maps' turn card (~96 px) above it
+        assertEquals(AaLayout.SRC_W, g.crop.x + g.crop.w)
+        assertEquals(AaLayout.SRC_H, g.crop.y + g.crop.h)
+        assertEquals(526f / 300f, g.crop.w.toFloat() / g.crop.h, 0.01f)
+        assertEquals(AaInsets(0, 10, 0, 85), g.contentInsets)
+        assertEquals(800, g.uiWidth); assertEquals(480, g.uiHeight)
+    }
+
+    @Test fun navParsesStateAndPosition() {
+        val nav = AaNav()
+        val step = Pb().msg(1, Pb().int(1, 7)).msg(2, Pb().str(1, "MG Road"))
+        nav.apply(AaNav.STATE, PbMsg(Pb().msg(1, step).toBytes()))
+        nav.apply(AaNav.POSITION, PbMsg(Pb().msg(1, Pb().msg(1, Pb().int(1, 950))).toBytes()))
+        assertTrue(nav.active)
+        assertEquals(7, nav.maneuver)
+        assertEquals("MG Road", nav.road)
+        assertEquals("950 m", nav.distanceLabel())
+        nav.apply(AaNav.STATUS, PbMsg(Pb().int(1, 2).toBytes()))
+        assertFalse(nav.active)
+    }
 }

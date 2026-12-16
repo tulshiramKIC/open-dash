@@ -90,11 +90,13 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
+            val shapes = listOf(AaSafeShape.WIDE, AaSafeShape.TALL, AaSafeShape.MAP)
             AaChoice("Shape", when (o.shape) {
                 AaSafeShape.WIDE -> "Wide: wider cards, side bar can get cramped"
+                AaSafeShape.MAP -> "Map: side bar and Maps' turn card off the dash, OpenDash draws the turn"
                 else -> "Tall: whole side bar fits, cards a bit narrower"
-            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall"), if (o.shape == AaSafeShape.WIDE) 0 else 1) { i ->
-                set { it.copy(shape = if (i == 0) AaSafeShape.WIDE else AaSafeShape.TALL, safeTop = 0) }; vm.restartAndroidAuto()
+            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map"), shapes.indexOf(o.shape).coerceAtLeast(1)) { i ->
+                set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()
             }
             AaDivider()
             AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome",

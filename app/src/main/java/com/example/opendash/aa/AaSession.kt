@@ -38,6 +38,8 @@ class AaSession(
     /** 0 = everything; 1 = no session flags / display name; 2 = WayFindR's exact proven setup
      *  (no VideoConfig field 11; the caller also passes the classic geometry). */
     private val compat: Int = 0,
+    /** Turn-by-turn from Android Auto (MAP shape only: Maps' own card is off the dash). */
+    private val nav: AaNav? = null,
 ) {
     companion object {
         private const val TAG = "AaSession"
@@ -49,6 +51,7 @@ class AaSession(
         const val CH_SYSTEM_AUDIO = 6
         const val CH_MIC = 7
         const val CH_MEDIA_STATUS = 10
+        const val CH_NAV = 8
 
         const val VERSION_RESPONSE = 0x0002
         const val VERSION_REQUEST = 0x0001
@@ -258,6 +261,7 @@ class AaSession(
             CH_SENSOR -> sensor(t, m)
             CH_INPUT -> if (m.id == BINDING_REQUEST) t.send(CH_INPUT, BINDING_RESPONSE, Pb().int(1, 0).toBytes())
             CH_MEDIA_STATUS -> mediaStatus(m)
+            CH_NAV -> nav?.let { n -> runCatching { n.apply(m.id, m.pb()) } }
         }
     }
 
@@ -324,6 +328,10 @@ class AaSession(
             .msg(1, channel(CH_INPUT, 4, input))
             .msg(1, channel(CH_MIC, 5, mic))
             .msg(1, channel(CH_MEDIA_STATUS, 9, Pb()))
+            .apply {
+                // Navigation status service (field 8): min interval 1 s, type 2 = image codes only.
+                if (nav != null && compat == 0) msg(1, channel(CH_NAV, 8, Pb().int(1, 1000).int(2, 2)))
+            }
             .msg(1, channel(CH_SYSTEM_AUDIO, 3, systemAudio))
             .str(2, "OpenDash")
             .str(3, "Tripper Dash")

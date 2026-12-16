@@ -41,7 +41,7 @@ data class AaOptions(
 ) {
     fun geometry(): AaGeometry = when (layout) {
         AaLayoutMode.CLASSIC -> AaLayout.classic(leftSeat)
-        AaLayoutMode.DOME -> {
+        AaLayoutMode.DOME -> if (shape == AaSafeShape.MAP) AaLayout.mapOnly(dpi) else {
             val reserve = if (dock == DockMode.ALWAYS) AaLayout.DOCK_RESERVE else 0
             if (safeTop > 0) AaLayout.dome(dpi, shape, safeTop, reserve)
             else AaLayout.dome(dpi, shape, reserveBottom = reserve)
@@ -98,7 +98,7 @@ object AaSettings {
             dpi = p.getInt("dpi", d.dpi).let { v -> val ver = p.getInt("defaults_v", 1)
                 if (v !in listOf(130, 150, 180) || (v == 180 && ver < 3)) d.dpi else v },
             // Wide or Tall only; anything older (Square, unset) gets the default.
-            shape = when (p.getString("shape", null)) { "WIDE" -> AaSafeShape.WIDE; else -> d.shape },
+            shape = when (p.getString("shape", null)) { "WIDE" -> AaSafeShape.WIDE; "MAP" -> AaSafeShape.MAP; else -> d.shape },
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
             dock = DockMode.OFF,

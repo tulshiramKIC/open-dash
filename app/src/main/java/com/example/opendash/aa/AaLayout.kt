@@ -24,7 +24,7 @@ enum class AaLayoutMode { DOME, CLASSIC }
 /** WIDE = biggest safe area (Android Auto likely keeps a side rail).
  *  SQUARE = narrower, taller safe area (to try for a bottom dock). */
 /** TALL: starts high in the dome, narrower but ~30% taller, so Android Auto's side bar has room for all its icons. */
-enum class AaSafeShape { WIDE, SQUARE, TALL }
+enum class AaSafeShape { WIDE, SQUARE, TALL, MAP }
 
 /** The dash's visible circle inside its 526x300 video frame (WayFindR's measurement, fw 11.63). */
 data class DashDome(
@@ -139,7 +139,7 @@ object AaLayout {
         topY: Int = when (shape) {
             AaSafeShape.WIDE -> DEFAULT_TOP_WIDE
             AaSafeShape.SQUARE -> DEFAULT_TOP_SQUARE
-            AaSafeShape.TALL -> DEFAULT_TOP_TALL
+            AaSafeShape.TALL, AaSafeShape.MAP -> DEFAULT_TOP_TALL
         },
         reserveBottom: Int = 0,
         dome: DashDome = DashDome(),
@@ -171,6 +171,34 @@ object AaLayout {
             safeDash = safe,
         )
     }
+
+    /**
+     * MAP shape: Android Auto lays out on its whole 800x480 picture with content insets of 0 on the top and left,
+     * so its side bar (left strip) and Maps' turn card (top strip) sit where the dash never looks. Only the part
+     * from (MAP_CROP_X, MAP_CROP_Y) to the bottom-right goes to the dash: the map, slightly zoomed (x0.81 vs x0.66).
+     * The right/bottom insets keep Maps' buttons and ETA bar inside the visible dome.
+     */
+    fun mapOnly(dpi: Int): AaGeometry {
+        val w = SRC_W - MAP_CROP_X
+        val h = (w * DASH_H / DASH_W.toFloat()).roundToInt()
+        val crop = AaRect(MAP_CROP_X, SRC_H - h, w, h)
+        return AaGeometry(
+            mode = AaLayoutMode.DOME,
+            dpi = dpi,
+            marginWidth = 0,
+            marginHeight = 0,
+            margins = AaInsets(0, 0, 0, 0),
+            contentInsets = AaInsets(top = 0, bottom = 10, left = 0, right = 85),
+            sendUiConfig = true,
+            crop = crop,
+            dst = AaRect(0, 0, DASH_W, DASH_H),
+            blurFill = false,
+            safeDash = null,
+        )
+    }
+
+    /** Left strip (side bar) hidden by the MAP shape, in Android Auto px; the top strip follows from the aspect. */
+    const val MAP_CROP_X = 150
 
     /**
      * WayFindR Dash Bridge's layout, measured on the bike (DPI 110, margins 240x180): the map and

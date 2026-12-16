@@ -70,6 +70,7 @@ class AaController(
         DebugLog.i(TAG) { msg }
     }
     private val nowPlaying = AaNowPlaying()
+    private val nav = AaNav()
 
     private val _state = MutableStateFlow(State(Status.STARTING))
     val state: StateFlow<State> = _state.asStateFlow()
@@ -210,7 +211,9 @@ class AaController(
             var started = false
             var reached = false   // Android Auto is on the line
             val method = if (useSelf) "self" else "server"
+            nav.clear()
             val s = AaSession(options, geometry, nowPlaying, night,
+                nav = if (options.shape == AaSafeShape.MAP && geometry.mode == AaLayoutMode.DOME) nav else null,
                 onVideo = { d, o, l -> pipeline.feed(d, o, l) },
                 onStarted = {
                     started = true
@@ -379,6 +382,7 @@ class AaController(
 
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {
         if (dockOpen && System.currentTimeMillis() - lastInputAt > DOCK_TIMEOUT_MS) dockOpen = false
+        if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, options.ownStatusStrip)
         if (options.ownStatusStrip) drawStatusStrip(c, w)
         when (options.dock) {
             DockMode.ALWAYS -> drawDock(c, w, h)
