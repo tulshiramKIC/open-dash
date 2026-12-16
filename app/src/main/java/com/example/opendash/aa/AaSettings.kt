@@ -18,7 +18,7 @@ data class AaOptions(
     val shape: AaSafeShape = AaSafeShape.WIDE,
     /** Top edge of the safe area in dash px; 0 = the shape's default. */
     val safeTop: Int = 0,
-    val dpi: Int = 110,
+    val dpi: Int = 180,   // REau's default: Android Auto draws ~1.6x larger than at 110
     val leftSeat: Boolean = true,
     /** 0 auto, 1 light, 2 dark (UiConfig.ui_theme). */
     val theme: Int = 0,
@@ -96,7 +96,8 @@ object AaSettings {
             layout = runCatching { AaLayoutMode.valueOf(p.getString("layout", null)!!) }.getOrDefault(d.layout),
             shape = runCatching { AaSafeShape.valueOf(p.getString("shape", null)!!) }.getOrDefault(d.shape),
             safeTop = p.getInt("safe_top", d.safeTop),
-            dpi = p.getInt("dpi", d.dpi),
+            // 1.3.16: old default 110 → 180 (bigger UI on the dome); a size picked on purpose is kept.
+            dpi = p.getInt("dpi", d.dpi).let { if (it == 110 && p.getInt("defaults_v", 1) < 2) d.dpi else it },
             leftSeat = p.getBoolean("left_seat", d.leftSeat),
             theme = p.getInt("theme", d.theme),
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
@@ -135,7 +136,7 @@ object AaSettings {
         _options.value = o
         prefs?.edit()?.apply {
             putString("layout", o.layout.name); putString("shape", o.shape.name)
-            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat)
+            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 2)
             putInt("theme", o.theme); putBoolean("own_status", o.ownStatusStrip); putString("dock", o.dock.name)
             putString("launch", o.launch); putInt("hus_port", o.husPort); putString("connection", o.connection); putInt("fps", o.fps)
             putInt("bitrate", o.bitrate); putBoolean("keep_joystick", o.keepJoystickAlive)

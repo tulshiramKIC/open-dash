@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -87,10 +88,9 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 else Text("Starting Android Auto…", color = Color(0xFF9AA3AD),
                     modifier = Modifier.align(Alignment.Center))
             }
-            ui.speedKmh?.let {
-                Text("$it km/h", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp))
-            }
+            // The bike's own band under the video (drawn by the dash, not by us): shown so the phone
+            // view matches the real dome — the music strip, then the gear/speed pill.
+            BikeBand(vm, ui.speedKmh, Modifier.align(Alignment.TopCenter))
         }
 
         Spacer(Modifier.height(16.dp))
@@ -184,5 +184,37 @@ private fun Modifier.aaTouch(vm: DashViewModel): Modifier = pointerInput(vm) {
             if (now - lastSent >= 30) { vm.touchAndroidAuto(2, dx(last.x), dy(last.y)); lastSent = now }
         }
         vm.touchAndroidAuto(1, dx(last.x), dy(last.y))
+    }
+}
+
+
+/** A stand-in for the dash's own music strip and speed pill, below the 526x300 video. */
+@Composable
+private fun BikeBand(vm: DashViewModel, speedKmh: Int?, modifier: Modifier) {
+    val playing by vm.nowPlaying.collectAsState()
+    Column(modifier.fillMaxSize()) {
+        Spacer(Modifier.fillMaxHeight(VIDEO_BAND))
+        Row(
+            Modifier.fillMaxWidth().fillMaxHeight(0.26f).background(Color(0xFF8A7F45)).padding(horizontal = 40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(playing?.title ?: "No music", color = Color.White, maxLines = 1,
+                style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text("\u23EE   ${if (playing?.isPlaying == true) "\u23F8" else "\u25B6"}   \u23ED", color = Color.White,
+                style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("ODO", color = Color(0xFF9AA3AD), style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.width(24.dp))
+            Row(
+                Modifier.border(2.dp, Color(0xFF8A7F45), CircleShape).padding(horizontal = 18.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${speedKmh ?: 0}", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(4.dp))
+                Text("km/h", color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+        }
     }
 }

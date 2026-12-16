@@ -56,6 +56,8 @@ class AaVideoPipeline(
         private const val TAG = "AaVideo"
         const val WIDTH = AaLayout.DASH_W
         const val HEIGHT = AaLayout.DASH_H
+        const val PREVIEW_W = WIDTH * 2
+        const val PREVIEW_H = HEIGHT * 2
         private const val SRC_W = AaLayout.SRC_W
         private const val SRC_H = AaLayout.SRC_H
         private const val MIME = MediaFormat.MIMETYPE_VIDEO_AVC
@@ -127,7 +129,9 @@ class AaVideoPipeline(
         private set
     private var nextTickAt = 0L
     private var tick = 0L
-    private val previewBuf: ByteBuffer = ByteBuffer.allocateDirect(WIDTH * HEIGHT * 4).order(ByteOrder.nativeOrder())
+    private val previewBuf: ByteBuffer = ByteBuffer.allocateDirect(PREVIEW_W * PREVIEW_H * 4).order(ByteOrder.nativeOrder())
+    /** The phone preview is drawn at 2x from Android Auto's own picture, not stretched from the 526x300 dash frame. */
+    private var previewFbo = 0
 
     fun start() = gl.post {
         try {
@@ -383,6 +387,7 @@ class AaVideoPipeline(
         }
         decoderSurface = Surface(surfaceTexture)
         val (fb, ft) = fbo(bgW, bgH); bgFbo = fb; bgTex = ft
+        previewFbo = fbo(PREVIEW_W, PREVIEW_H).first
         overlayTex = newTexture()
         waitingTex = newTexture()
     }
@@ -511,17 +516,34 @@ class AaVideoPipeline(
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
-    /** Reads the finished frame back (before it goes to the encoder) for the app's preview. */
+    /**
+     * The app's preview: the same picture as the dash frame, drawn again at 2x into its own buffer (Android Auto's
+     * 800x480 has more detail than the 526x300 frame) and read back. Falls back to the dash frame itself when the
+     * layout needs the blurred background (CLASSIC) or Android Auto is not showing yet.
+     */
     private fun preview() {
         try {
+            val g = geometry()
+            val sharp = showAa && hasFrame && !g.blurFill && previewFbo != 0
+            val w = if (sharp) PREVIEW_W else WIDTH
+            val h = if (sharp) PREVIEW_H else HEIGHT
+            if (sharp) {
+                target(previewFbo, PREVIEW_W, PREVIEW_H)
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                composite(g)   // coordinates stay in dash px; only the viewport is bigger
+                overlay()
+            }
             previewBuf.clear()
-            GLES20.glReadPixels(0, 0, WIDTH, HEIGHT, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, previewBuf)
-            val raw = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(previewBuf) }
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, previewBuf)
+            if (sharp) target(0, WIDTH, HEIGHT)
+            val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(previewBuf) }
             val flip = android.graphics.Matrix().apply { preScale(1f, -1f) }
-            val bmp = Bitmap.createBitmap(raw, 0, 0, WIDTH, HEIGHT, flip, false)
+            val bmp = Bitmap.createBitmap(raw, 0, 0, w, h, flip, false)
             raw.recycle()
             onPreview?.invoke(bmp)
         } catch (e: Exception) {
+            target(0, WIDTH, HEIGHT)
             DebugLog.w(TAG) { "preview failed: $e" }
         }
     }
