@@ -23,7 +23,8 @@ enum class AaLayoutMode { DOME, CLASSIC }
 
 /** WIDE = biggest safe area (Android Auto likely keeps a side rail).
  *  SQUARE = narrower, taller safe area (to try for a bottom dock). */
-enum class AaSafeShape { WIDE, SQUARE }
+/** TALL: starts high in the dome, narrower but ~30% taller, so Android Auto's side bar has room for all its icons. */
+enum class AaSafeShape { WIDE, SQUARE, TALL }
 
 /** The dash's visible circle inside its 526x300 video frame (WayFindR's measurement, fw 11.63). */
 data class DashDome(
@@ -99,6 +100,8 @@ object AaLayout {
     const val SQUARE_ASPECT = 1.43f
     const val DEFAULT_TOP_WIDE = 104
     const val DEFAULT_TOP_SQUARE = 80
+    /** Just under OpenDash's clock pill (y 14–34). */
+    const val DEFAULT_TOP_TALL = 64   // ~314x230: the side bar's icons fit, cards stay readable
     /** Room kept free at the bottom of the dome for OpenDash's own dock (dash px). */
     const val DOCK_RESERVE = 36
     /** Extra room inside the dome's edge at the safe area's corners (dash px). */
@@ -133,7 +136,11 @@ object AaLayout {
     fun dome(
         dpi: Int,
         shape: AaSafeShape = AaSafeShape.WIDE,
-        topY: Int = if (shape == AaSafeShape.WIDE) DEFAULT_TOP_WIDE else DEFAULT_TOP_SQUARE,
+        topY: Int = when (shape) {
+            AaSafeShape.WIDE -> DEFAULT_TOP_WIDE
+            AaSafeShape.SQUARE -> DEFAULT_TOP_SQUARE
+            AaSafeShape.TALL -> DEFAULT_TOP_TALL
+        },
         reserveBottom: Int = 0,
         dome: DashDome = DashDome(),
     ): AaGeometry {

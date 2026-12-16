@@ -15,7 +15,7 @@ enum class DockMode { ALWAYS, ON_DEMAND, OFF }
 /** Everything the Android Auto mode needs, read once per Android Auto connection. */
 data class AaOptions(
     val layout: AaLayoutMode = AaLayoutMode.DOME,
-    val shape: AaSafeShape = AaSafeShape.WIDE,
+    val shape: AaSafeShape = AaSafeShape.TALL,
     /** Top edge of the safe area in dash px; 0 = the shape's default. */
     val safeTop: Int = 0,
     val dpi: Int = 150,   // big enough to read, small enough to leave map around the cards
@@ -97,6 +97,8 @@ object AaSettings {
         _options.value = d.copy(
             dpi = p.getInt("dpi", d.dpi).let { v -> val ver = p.getInt("defaults_v", 1)
                 if (v !in listOf(130, 150, 180) || (v == 180 && ver < 3)) d.dpi else v },
+            // Wide or Tall only; anything older (Square, unset) gets the default.
+            shape = when (p.getString("shape", null)) { "WIDE" -> AaSafeShape.WIDE; else -> d.shape },
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
             dock = DockMode.OFF,

@@ -90,6 +90,13 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
+            AaChoice("Shape", when (o.shape) {
+                AaSafeShape.WIDE -> "Wide: wider cards, side bar can get cramped"
+                else -> "Tall: whole side bar fits, cards a bit narrower"
+            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall"), if (o.shape == AaSafeShape.WIDE) 0 else 1) { i ->
+                set { it.copy(shape = if (i == 0) AaSafeShape.WIDE else AaSafeShape.TALL, safeTop = 0) }; vm.restartAndroidAuto()
+            }
+            AaDivider()
             AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome",
                 onClick = { set { it.copy(ownStatusStrip = !it.ownStatusStrip) } }) {
                 Switch(o.ownStatusStrip, { v -> set { it.copy(ownStatusStrip = v) } })
