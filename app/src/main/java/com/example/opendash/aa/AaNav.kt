@@ -1,5 +1,7 @@
 package com.example.opendash.aa
 
+import com.example.opendash.dash.nav.ManeuverType
+
 /**
  * Turn-by-turn guidance from Android Auto's navigation status channel (the "instrument cluster" feed a car
  * gets for its own display). OpenDash draws its own compact turn card from it.
@@ -18,11 +20,13 @@ class AaNav {
     /** Android Auto's own formatted distance ("950", "1.2") and unit, when it sends them. */
     @Volatile var distanceText = ""
     @Volatile var distanceUnit = 0
+    /** Distance left to the destination, metres; -1 unknown. */
+    @Volatile var remainingMeters = -1
     @Volatile var updatedAt = 0L
 
     fun clear() {
         active = false; rerouting = false; maneuver = -1; roundaboutExit = 0; road = ""
-        distanceMeters = -1; distanceText = ""; distanceUnit = 0
+        distanceMeters = -1; distanceText = ""; distanceUnit = 0; remainingMeters = -1
     }
 
     /** Applies one message of the navigation channel. Returns false for ids it does not know. */
@@ -63,6 +67,8 @@ class AaNav {
                     distanceText = d.str(2)
                     distanceUnit = d.int(3)
                 }
+                // 2: destination distances → 1: distance → 1: metres
+                pb.msgs(2).firstOrNull()?.msg(1)?.let { remainingMeters = it.int(1, remainingMeters) }
             }
             else -> return false
         }
@@ -142,6 +148,23 @@ class AaNav {
             10, 18 -> 135f
             29 -> 0f
             else -> null
+        }
+
+        /** Android Auto's maneuver → OpenDash's turn type (for the dash's own turn-circle icon). */
+        fun toManeuverType(type: Int): ManeuverType? {
+            return when {
+                type < 0 -> null
+                isDestination(type) || type in 40..42 -> ManeuverType.ARRIVE
+                isRoundabout(type) -> ManeuverType.ROUNDABOUT
+                isUTurn(type) -> ManeuverType.UTURN
+                type == DEPART -> ManeuverType.DEPART
+                else -> when (angle(type)) {
+                    -40f -> ManeuverType.SLIGHT_LEFT; 40f -> ManeuverType.SLIGHT_RIGHT
+                    -90f -> ManeuverType.TURN_LEFT; 90f -> ManeuverType.TURN_RIGHT
+                    -135f -> ManeuverType.SHARP_LEFT; 135f -> ManeuverType.SHARP_RIGHT
+                    else -> ManeuverType.CONTINUE
+                }
+            }
         }
 
         fun isUTurn(type: Int) = type == 11 || type == 12 || type == 19 || type == 20

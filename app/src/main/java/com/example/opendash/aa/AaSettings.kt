@@ -9,22 +9,16 @@ import kotlinx.coroutines.flow.asStateFlow
 /** What the dash shows: OpenDash's own map (the original streaming) or the phone's Android Auto. */
 enum class StreamMode { LEGACY, ANDROID_AUTO }
 
-/** OpenDash's dock at the bottom of the dome in Android Auto mode. */
-enum class DockMode { ALWAYS, ON_DEMAND, OFF }
 
 /** Everything the Android Auto mode needs, read once per Android Auto connection. */
 data class AaOptions(
     val layout: AaLayoutMode = AaLayoutMode.DOME,
     val shape: AaSafeShape = AaSafeShape.MAP,
     /** Top edge of the safe area in dash px; 0 = the shape's default. */
-    val safeTop: Int = 0,
     val dpi: Int = 150,   // big enough to read, small enough to leave map around the cards
     val leftSeat: Boolean = true,
     /** 0 auto, 1 light, 2 dark (UiConfig.ui_theme). */
     val theme: Int = 0,
-    /** OpenDash draws the clock + battery itself and tells Android Auto not to. */
-    val ownStatusStrip: Boolean = true,
-    val dock: DockMode = DockMode.OFF,
     /** maps | media | none: app opened full screen once the video starts. */
     val launch: String = "maps",
     val husPort: Int = 5277,
@@ -41,11 +35,7 @@ data class AaOptions(
 ) {
     fun geometry(): AaGeometry = when (layout) {
         AaLayoutMode.CLASSIC -> AaLayout.classic(leftSeat)
-        AaLayoutMode.DOME -> if (shape == AaSafeShape.MAP) AaLayout.mapOnly(dpi) else if (shape == AaSafeShape.AUTO) AaLayout.adaptive(dpi) else {
-            val reserve = if (dock == DockMode.ALWAYS) AaLayout.DOCK_RESERVE else 0
-            if (safeTop > 0) AaLayout.dome(dpi, shape, safeTop, reserve)
-            else AaLayout.dome(dpi, shape, reserveBottom = reserve)
-        }
+        AaLayoutMode.DOME -> if (shape == AaSafeShape.AUTO) AaLayout.adaptive(dpi) else AaLayout.mapOnly(dpi)
     }
 
     fun zoomPoints(): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
@@ -92,7 +82,7 @@ object AaSettings {
         _mode.value = runCatching { StreamMode.valueOf(p.getString("mode", null)!!) }.getOrDefault(StreamMode.LEGACY)
         _askOnLaunch.value = p.getBoolean("ask_on_launch", true)
         val d = AaOptions()
-        // Only size, clock and joystick are settable now; everything else is fixed to what works on the dash
+        // Only size, shape and joystick are settable now; everything else is fixed to what works on the dash
         // (older builds may have stored other values: they are ignored).
         _options.value = d.copy(
             dpi = p.getInt("dpi", d.dpi).let { v -> val ver = p.getInt("defaults_v", 1)
@@ -100,13 +90,10 @@ object AaSettings {
             // Wide or Tall only; anything older (Square, unset) gets the default.
             // 1.3.23: Auto is the default; a Tall that was only ever the old default moves to it.
             shape = if (p.getInt("defaults_v", 1) < 5) d.shape else when (p.getString("shape", null)) {
-                "WIDE" -> AaSafeShape.WIDE; "MAP" -> AaSafeShape.MAP; "AUTO" -> AaSafeShape.AUTO
-                "TALL" -> if (p.getInt("defaults_v", 1) >= 4) AaSafeShape.TALL else d.shape
+                "AUTO" -> AaSafeShape.AUTO   // Wide and Tall are gone: anything else is Map
                 else -> d.shape
             },
-            ownStatusStrip = false,   // OpenDash's clock pill removed: Android Auto shows its own clock
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
-            dock = DockMode.OFF,
         )
     }
 
@@ -133,8 +120,8 @@ object AaSettings {
         _options.value = o
         prefs?.edit()?.apply {
             putString("layout", o.layout.name); putString("shape", o.shape.name)
-            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 5)
-            putInt("theme", o.theme); putBoolean("own_status", o.ownStatusStrip); putString("dock", o.dock.name)
+            putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 5)
+            putInt("theme", o.theme)
             putString("launch", o.launch); putInt("hus_port", o.husPort); putString("connection", o.connection); putInt("fps", o.fps)
             putInt("bitrate", o.bitrate); putBoolean("keep_joystick", o.keepJoystickAlive)
             putString("zoom_in", o.zoomIn); putString("zoom_out", o.zoomOut)

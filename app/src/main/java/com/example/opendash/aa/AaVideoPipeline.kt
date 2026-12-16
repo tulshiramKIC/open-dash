@@ -48,6 +48,8 @@ class AaVideoPipeline(
     private val bitrate: Int,
     private val waitingText: () -> Pair<String, String>,
     private val drawOverlay: (Canvas, Int, Int) -> Unit,
+    /** Changes whenever what [drawOverlay] draws changes (turn pill, call card, menu tag). */
+    private val overlayKey: () -> String = { "" },
     private val onEncoded: (ByteArray, Boolean) -> Unit,
     /** About once a second, a copy of the exact frame sent to the dash (for the app's preview). */
     private val onPreview: ((Bitmap) -> Unit)? = null,
@@ -57,6 +59,7 @@ class AaVideoPipeline(
         const val WIDTH = AaLayout.DASH_W
         const val HEIGHT = AaLayout.DASH_H
         const val PREVIEW_W = WIDTH * 2
+        private const val KEEPALIVE_MS = 1_000L
         const val PREVIEW_H = HEIGHT * 2
         private const val SRC_W = AaLayout.SRC_W
         private const val SRC_H = AaLayout.SRC_H
@@ -176,7 +179,14 @@ class AaVideoPipeline(
         }
     }
 
+    // Send-on-change: render (and so encode) only when something changed, with a 1 s keep-alive floor.
+    @Volatile private var newFrame = true
+    @Volatile private var forceRender = true
+    private var lastOverlayKey = ""
+    private var lastRenderAt = 0L
+
     fun requestKeyFrame() {
+        forceRender = true   // an IDR needs a frame to go out
         runCatching { encoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
     }
 
@@ -390,6 +400,7 @@ class AaVideoPipeline(
                     st.getTransformMatrix(stMatrix)
                     hasFrame = true
                     showAa = true
+                    newFrame = true
                 }
             }, gl)
         }
@@ -472,7 +483,15 @@ class AaVideoPipeline(
         if (!running) return
         val period = 1000L / fps.coerceIn(1, 15)
         try {
-            render()
+            val now = SystemClock.uptimeMillis()
+            val key = runCatching { overlayKey() }.getOrDefault("")
+            // Nothing new from Android Auto and our overlay unchanged: skip the frame (no encode, no Wi-Fi, no
+            // decode on the dash). Still one frame a second so the dash's decoder never starves.
+            val dirty = newFrame || forceRender || key != lastOverlayKey || now - lastRenderAt >= KEEPALIVE_MS
+            if (dirty) {
+                newFrame = false; forceRender = false; lastOverlayKey = key; lastRenderAt = now
+                render()
+            }
         } catch (e: Exception) {
             DebugLog.w(TAG) { "render failed: $e" }
         }

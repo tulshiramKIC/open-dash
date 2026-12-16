@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import com.example.opendash.util.DebugLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +18,7 @@ enum class AaJoy { UP, DOWN, LEFT, RIGHT, PRESS }
 
 /**
  * Android Auto mode on the dash: runs the head unit session against the phone's own Android Auto,
- * composites its video for the round dash, draws OpenDash's status strip and dock, and turns the
+ * composites its video for the round dash, draws OpenDash's turn pill, call card and menu tag, and turns the
  * bike's joystick into Android Auto keys. Everything Android Auto lives here, so the legacy
  * OpenDash map streaming is untouched; [com.example.opendash.viewmodel.DashViewModel] only hands
  * over the encoded frames' sink and the joystick.
@@ -38,26 +37,20 @@ class AaController(
     enum class Status { STARTING, WAITING, CONNECTING, RUNNING, STOPPED }
     data class State(val status: Status, val message: String = "")
 
-    /** Dock entries and the Android Auto key each one sends. */
-    enum class DockItem(val label: String, val key: Int) {
-        MAPS("Maps", AaSession.KEY_NAVIGATION),
-        MUSIC("Music", AaSession.KEY_MEDIA),
-        PLAY("Play / pause", AaSession.KEY_PLAY_PAUSE),
-        PHONE("Phone", AaSession.KEY_TEL),
-        VOICE("Voice", AaSession.KEY_SEARCH),
-    }
 
     companion object {
         /** When Android Auto was last woken (elapsedRealtime), shared by every controller. */
         @Volatile private var lastWakeAt = 0L
+        private val sharedLog = MutableStateFlow<List<String>>(emptyList())
         /** No answer to the version request in this long: the server is stuck or Android Auto is frozen. */
         const val NO_ANSWER_S = 12L
+        const val MENU_IDLE_MS = 8_000L
+        const val CALL_NONE = 0
+        const val CALL_RINGING = 1
+        const val CALL_ACTIVE = 2
         /** Lifts the 2-minute wake limit for one wake (a settings restart is not the redirect loop). */
         fun allowWake() { lastWakeAt = 0L }
         private const val TAG = "AaController"
-        private const val DOCK_TIMEOUT_MS = 6_000L
-        private const val DOCK_SLOT = 30f
-        private const val DOCK_H = 28f
     }
 
     private val app = context.applicationContext
@@ -67,16 +60,21 @@ class AaController(
         private set
 
     /** Connection steps, newest last (Dash view → Connection log). */
-    private val _log = MutableStateFlow<List<String>>(emptyList())
+    // The log outlives one controller (settings restarts, Retry): the lines before a drop are the useful ones.
+    private val _log = sharedLog
     val log: StateFlow<List<String>> = _log.asStateFlow()
     private val clockFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
     private fun note(msg: String) {
         val line = "${clockFmt.format(java.util.Date())}  $msg"
-        _log.value = (_log.value + line).takeLast(40)
+        _log.value = (_log.value + line).takeLast(80)
         DebugLog.i(TAG) { msg }
     }
     private val nowPlaying = AaNowPlaying()
     private val nav = AaNav()
+    private val callInfo = AaCall()
+    private val callState: Int get() = callInfo.state
+    /** The caller while a call rings or is on (for the dash's own call card); null otherwise. */
+    val caller: String? get() = callInfo.caller.takeIf { callInfo.state != CALL_NONE && it.isNotBlank() }
 
     private val _state = MutableStateFlow(State(Status.STARTING))
     val state: StateFlow<State> = _state.asStateFlow()
@@ -95,6 +93,7 @@ class AaController(
         bitrate = options.bitrate,
         waitingText = ::waitingText,
         drawOverlay = ::drawOverlay,
+        overlayKey = ::overlayKey,
         onEncoded = onEncoded,
         onPreview = { _preview.value = it },
     )
@@ -104,8 +103,6 @@ class AaController(
     private val input = Executors.newSingleThreadExecutor()
     private val timers = Executors.newSingleThreadScheduledExecutor()
 
-    @Volatile private var dockOpen = false
-    @Volatile private var selected = 0
     @Volatile private var lastInputAt = 0L
 
     fun start() {
@@ -143,6 +140,9 @@ class AaController(
         if (_state.value.status == Status.RUNNING) return
         synchronized(kickLock) { kicked = true; kickLock.notifyAll() }
     }
+
+    /** Android Auto's current turn-by-turn (read-only use: the dash's turn circle). */
+    val turn: AaNav get() = nav
 
     /** Set before [start] when this replaces a session that was just running (settings change). */
     @Volatile var warmStart = false
@@ -216,9 +216,11 @@ class AaController(
 
     private fun loop() {
         var backoff = 2_000L
-        // Start at the setup level that last worked; step down after a session that ends before
-        // any video (Android Auto refused something), back to 0 after 3 levels.
-        var level = AaSettings.workingCompat()
+        // Step down after a session that ends before any video (Android Auto refused something),
+        // back to 0 after 3 levels.
+        // Always start with the full setup (field 11, session flags): a fallback that once worked must not stick,
+        // or the dome layout is quietly replaced by the classic crop for good. Step down only within this run.
+        var level = 0
         var refusedAtLevel = 0
         var silentServer = 0
         // How to reach Android Auto: "server" dials its head unit server, "self" has Android Auto
@@ -266,8 +268,11 @@ class AaController(
             var reached = false   // Android Auto is on the line
             val method = if (useSelf) "self" else "server"
             nav.clear()
+            callInfo.state = CALL_NONE
             val s = AaSession(options, geometry, nowPlaying, night,
-                nav = if (options.shape == AaSafeShape.MAP && geometry.mode == AaLayoutMode.DOME) nav else null,
+                // Turn-by-turn for the dash's own turn circle (any shape) and our turn pill (Map shape).
+                nav = if (geometry.mode == AaLayoutMode.DOME) nav else null,
+                call = callInfo,
                 onVideo = { d, o, l -> pipeline.feed(d, o, l) },
                 onStarted = {
                     started = true
@@ -382,29 +387,47 @@ class AaController(
     /** Handles one joystick gesture; returns a short label for the app's "last button" line. */
     fun onJoystick(dir: AaJoy): String = handleJoystick(dir).also { _lastAction.value = it }
 
+    /**
+     * Two joystick modes.
+     *  Map (default): Up/Down zoom, Left/Right previous/next track, Press → menu mode.
+     *  Menu: the four directions move Android Auto's focus (D-pad, like a car's controller knob), Press selects;
+     *  back to map mode after [MENU_IDLE_MS] without input. An incoming call takes over (see [onCallKey]).
+     */
     private fun handleJoystick(dir: AaJoy): String {
-        lastInputAt = System.currentTimeMillis()
-        if (dockOpen) {
-            val n = DockItem.entries.size
+        val now = System.currentTimeMillis()
+        lastInputAt = now
+        onCallKey(dir)?.let { return it }
+        if (menuMode && now - menuSince > MENU_IDLE_MS) menuMode = false
+        if (menuMode) {
+            menuSince = now
             return when (dir) {
-                AaJoy.LEFT -> { selected = (selected - 1 + n) % n; DockItem.entries[selected].label }
-                AaJoy.RIGHT -> { selected = (selected + 1) % n; DockItem.entries[selected].label }
-                AaJoy.PRESS -> {
-                    val item = DockItem.entries[selected]
-                    dockOpen = false
-                    key(item.key)
-                    item.label
-                }
-                AaJoy.UP, AaJoy.DOWN -> { dockOpen = false; "Dock closed" }
+                AaJoy.UP -> { key(AaSession.KEY_DPAD_UP); "Up" }
+                AaJoy.DOWN -> { key(AaSession.KEY_DPAD_DOWN); "Down" }
+                AaJoy.LEFT -> { key(AaSession.KEY_DPAD_LEFT); "Left" }
+                AaJoy.RIGHT -> { key(AaSession.KEY_DPAD_RIGHT); "Right" }
+                AaJoy.PRESS -> { key(AaSession.KEY_DPAD_CENTER); "Select" }
             }
         }
         return when (dir) {
             AaJoy.UP -> zoom(true)
             AaJoy.DOWN -> zoom(false)
-            AaJoy.PRESS, AaJoy.LEFT, AaJoy.RIGHT -> {
-                if (options.dock == DockMode.OFF) { key(AaSession.KEY_NAVIGATION); "Maps" }
-                else { dockOpen = true; "Dock: ${DockItem.entries[selected].label}" }
-            }
+            AaJoy.LEFT -> { key(AaSession.KEY_PREVIOUS); "Previous track" }
+            AaJoy.RIGHT -> { key(AaSession.KEY_NEXT); "Next track" }
+            AaJoy.PRESS -> { menuMode = true; menuSince = now; "Menu: move with the joystick, press to select" }
+        }
+    }
+
+    @Volatile private var menuMode = false
+    @Volatile private var menuSince = 0L
+
+    /** While a call rings: Press answers, Left declines. While on a call: Left hangs up. Null otherwise. */
+    private fun onCallKey(dir: AaJoy): String? {
+        val call = callState
+        return when {
+            call == CALL_RINGING && dir == AaJoy.PRESS -> { key(AaSession.KEY_CALL); "Answer" }
+            call == CALL_RINGING && dir == AaJoy.LEFT -> { key(AaSession.KEY_ENDCALL); "Decline" }
+            call == CALL_ACTIVE && dir == AaJoy.LEFT -> { key(AaSession.KEY_ENDCALL); "Hang up" }
+            else -> null
         }
     }
 
@@ -436,7 +459,6 @@ class AaController(
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
     /** Just "Connecting" on the dash; a hint only once it has taken longer than it should (after 25 s). */
     private fun waitingText(): Pair<String, String> {
         if (notRunningSince == 0L) notRunningSince = android.os.SystemClock.elapsedRealtime()
@@ -449,88 +471,50 @@ class AaController(
     @Volatile var notRunningSince = android.os.SystemClock.elapsedRealtime()
         private set
 
+    /** Everything the overlay shows, as one string: the pipeline re-renders when it changes. */
+    private fun overlayKey(): String {
+        val menuOn = menuMode && System.currentTimeMillis() - menuSince <= MENU_IDLE_MS
+        val turn = if (options.shape == AaSafeShape.MAP && nav.active)
+            "${nav.maneuver}|${nav.roundaboutExit}|${nav.distanceLabel()}|${nav.road}|${nav.rerouting}" else ""
+        return "$turn|$menuOn|${callInfo.state}|${callInfo.caller}"
+    }
+
+    /** Incoming / ongoing call: caller and what the joystick does, top centre of the dome. */
+    private fun drawCallCard(c: Canvas, w: Int) {
+        val st = callState
+        if (st == CALL_NONE) return
+        val who = callInfo.caller.ifBlank { "Unknown caller" }
+        val title = if (st == CALL_RINGING) "Call · $who" else "On call · $who"
+        val hint = if (st == CALL_RINGING) "Press answer · Left decline" else "Left: hang up"
+        val r = RectF(w / 2f - 130f, 60f, w / 2f + 130f, 112f)
+        paint.style = Paint.Style.FILL
+        paint.color = if (st == CALL_RINGING) Color.rgb(0x1E, 0x8E, 0x3E) else Color.argb(230, 0x1F, 0x23, 0x28)
+        c.drawRoundRect(r, 16f, 16f, paint)
+        text.textAlign = Paint.Align.CENTER; text.color = Color.WHITE
+        text.textSize = 16f; text.isFakeBoldText = true
+        c.drawText(android.text.TextUtils.ellipsize(title, android.text.TextPaint(text), 240f,
+            android.text.TextUtils.TruncateAt.END).toString(), r.centerX(), r.top + 22f, text)
+        text.isFakeBoldText = false; text.textSize = 12f; text.color = Color.rgb(0xDD, 0xF0, 0xE2)
+        c.drawText(hint, r.centerX(), r.bottom - 10f, text)
+    }
+
+    /** "Menu" tag while the joystick moves Android Auto's focus: bottom centre, just above the bottom bar. */
+    private fun drawMenuTag(c: Canvas, w: Int, h: Int) {
+        if (!menuMode || System.currentTimeMillis() - menuSince > MENU_IDLE_MS) return
+        val label = "Menu"
+        text.textSize = 13f; text.color = Color.BLACK; text.textAlign = Paint.Align.CENTER
+        val tw = text.measureText(label) + 22f
+        val r = RectF(w / 2f - tw / 2, h - 86f, w / 2f + tw / 2, h - 64f)
+        paint.style = Paint.Style.FILL; paint.color = Color.rgb(0xE4, 0xF2, 0x22)
+        c.drawRoundRect(r, 11f, 11f, paint)
+        c.drawText(label, r.centerX(), r.bottom - 6f, text)
+    }
+
     private fun drawOverlay(c: Canvas, w: Int, h: Int) {
         notRunningSince = 0L   // Android Auto's picture is on screen
-        if (dockOpen && System.currentTimeMillis() - lastInputAt > DOCK_TIMEOUT_MS) dockOpen = false
         if (options.shape == AaSafeShape.MAP) AaTurnCard.draw(c, w, nav, clockShown = false)
-        when (options.dock) {
-            DockMode.ALWAYS -> drawDock(c, w, h)
-            DockMode.ON_DEMAND -> if (dockOpen) drawDock(c, w, h)
-            DockMode.OFF -> Unit
-        }
+        drawMenuTag(c, w, h)
+        drawCallCard(c, w)
     }
 
-    /** Clock only, top centre where the dome is still ~180 px wide. */
-    private fun drawStatusStrip(c: Canvas, w: Int) {
-        val label = clock.format(java.util.Date())
-        text.textSize = 14f; text.color = Color.WHITE; text.textAlign = Paint.Align.CENTER
-        val pillW = text.measureText(label) + 24f
-        val r = RectF(w / 2f - pillW / 2, 14f, w / 2f + pillW / 2, 34f)
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(215, 0x1F, 0x23, 0x28); c.drawRoundRect(r, 10f, 10f, paint)
-        c.drawText(label, r.centerX(), r.bottom - 5f, text)
-    }
-
-    /** Floating dock at the bottom of the dome; the selected icon is lit while it is open. */
-    private fun drawDock(c: Canvas, w: Int, h: Int) {
-        val items = DockItem.entries
-        val dockW = items.size * DOCK_SLOT + 12f
-        val bottom = h - 6f
-        val r = RectF(w / 2f - dockW / 2, bottom - DOCK_H, w / 2f + dockW / 2, bottom)
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(if (dockOpen) 235 else 190, 0x1F, 0x23, 0x28)
-        c.drawRoundRect(r, DOCK_H / 2, DOCK_H / 2, paint)
-        items.forEachIndexed { i, item ->
-            val cx = r.left + 6f + DOCK_SLOT * i + DOCK_SLOT / 2
-            val cy = r.centerY()
-            val lit = dockOpen && i == selected
-            if (lit) {
-                paint.color = Color.rgb(0xB5, 0xD4, 0xF4)
-                c.drawRoundRect(RectF(cx - 13f, cy - 11f, cx + 13f, cy + 11f), 11f, 11f, paint)
-            }
-            drawIcon(c, item, cx, cy, if (lit) Color.rgb(0x0C, 0x44, 0x7C) else Color.rgb(0xE6, 0xE6, 0xE6))
-        }
-        if (dockOpen) {
-            val label = items[selected].label
-            text.textSize = 13f
-            val tw = text.measureText(label) + 20f
-            val lr = RectF(w / 2f - tw / 2, r.top - 26f, w / 2f + tw / 2, r.top - 6f)
-            paint.color = Color.argb(225, 0x1F, 0x23, 0x28); c.drawRoundRect(lr, 10f, 10f, paint)
-            text.color = Color.WHITE
-            c.drawText(label, lr.centerX(), lr.bottom - 6f, text)
-        }
-    }
-
-    private fun drawIcon(c: Canvas, item: DockItem, cx: Float, cy: Float, color: Int) {
-        paint.color = color
-        paint.style = Paint.Style.FILL
-        when (item) {
-            DockItem.MAPS -> c.drawPath(Path().apply {
-                moveTo(cx, cy - 7f); lineTo(cx + 6f, cy + 7f); lineTo(cx, cy + 4f); lineTo(cx - 6f, cy + 7f); close()
-            }, paint)
-            DockItem.MUSIC -> {
-                c.drawCircle(cx - 2.5f, cy + 4f, 3f, paint)
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.6f
-                c.drawLine(cx + 0.5f, cy + 4f, cx + 0.5f, cy - 7f, paint)
-                c.drawLine(cx + 0.5f, cy - 7f, cx + 5f, cy - 4.5f, paint)
-            }
-            DockItem.PLAY -> {
-                c.drawPath(Path().apply { moveTo(cx - 6f, cy - 6f); lineTo(cx + 1f, cy); lineTo(cx - 6f, cy + 6f); close() }, paint)
-                c.drawRect(cx + 2.5f, cy - 6f, cx + 4f, cy + 6f, paint)
-                c.drawRect(cx + 5.5f, cy - 6f, cx + 7f, cy + 6f, paint)
-            }
-            DockItem.PHONE -> {
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.6f
-                c.drawRoundRect(RectF(cx - 4.5f, cy - 7f, cx + 4.5f, cy + 7f), 2f, 2f, paint)
-                c.drawLine(cx - 1.5f, cy + 4.5f, cx + 1.5f, cy + 4.5f, paint)
-            }
-            DockItem.VOICE -> {
-                c.drawRoundRect(RectF(cx - 3f, cy - 8f, cx + 3f, cy + 2f), 3f, 3f, paint)
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.4f
-                c.drawArc(RectF(cx - 6f, cy - 4f, cx + 6f, cy + 5f), 0f, 180f, false, paint)
-                c.drawLine(cx, cy + 5f, cx, cy + 8f, paint)
-            }
-        }
-        paint.style = Paint.Style.FILL
-    }
 }

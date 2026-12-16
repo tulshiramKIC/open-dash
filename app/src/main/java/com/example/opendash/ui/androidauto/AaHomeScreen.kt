@@ -8,7 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -155,10 +155,13 @@ private fun AaPill(label: String, dot: Color, onClick: (() -> Unit)?, modifier: 
             .height(48.dp)
             .padding(horizontal = 16.dp),
     ) {
-        // Android Auto as an icon (generic car glyph, not Google's logo) + one-line status; no dot.
-        Icon(androidx.compose.material.icons.Icons.Rounded.DirectionsCar, "Android Auto", tint = Ink,
+        // Android Auto shown as a bike (this is a bike app) + one-line status; no dot. Longer words get a smaller
+        // size so "Connecting" never wraps or runs into Connect dash.
+        Icon(androidx.compose.material.icons.Icons.Rounded.TwoWheeler, "Android Auto", tint = Ink,
             modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
-        Text(label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont, maxLines = 1)
+        Text(label, color = Ink, fontSize = if (label.length > 9) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold,
+            fontFamily = AppFont, maxLines = 1, softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }

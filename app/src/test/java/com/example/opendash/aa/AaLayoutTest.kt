@@ -25,37 +25,25 @@ class AaLayoutTest {
         assertFalse(g.blurFill)
     }
 
-    @Test fun wideSafeAreaMatchesTheWorkedNumbers() {
-        val g = AaLayout.dome(110, AaSafeShape.WIDE)
-        // Safe area x 70–456 (Wide's full width), y 84–294 on the dash → 128, 10, 107, 107 in Android Auto px.
-        assertEquals(AaInsets(128, 10, 107, 107), g.contentInsets)
-        val r = g.safeDash!!
-        assertTrue(dome.contains(r.x, r.bottom) && dome.contains(r.right, r.bottom))
-        // Top corners at the glass's edge (within 3 px), not inside the border.
-        val dx = 263f - r.x; val dy = 257f - r.y
-        assertTrue(kotlin.math.sqrt(dx * dx + dy * dy) <= 259f + 3f)
+    @Test fun domeSafeAreaMatchesTheWorkedNumbers() {
+        val g = AaLayout.dome(110)
+        // Safe area x 70–456, y 104–294 on the dash (10 px corner pad) → 159, 10, 107, 107 in Android Auto px.
+        assertEquals(AaInsets(159, 10, 107, 107), g.contentInsets)
+        assertTrue(cornersInside(g.safeDash!!))
     }
 
     @Test fun everySafeAreaStaysInsideTheDome() {
-        for (shape in AaSafeShape.entries.filter { it != AaSafeShape.WIDE }) for (top in listOf(40, 80, 104, 140, 200)) for (reserve in listOf(0, AaLayout.DOCK_RESERVE)) {
-            val r = AaLayout.dome(110, shape, top, reserve).safeDash!!
-            assertTrue("$shape top=$top reserve=$reserve $r", cornersInside(r))
+        for (top in listOf(40, 80, 104, 140, 200)) for (reserve in listOf(0, 36)) {
+            val r = AaLayout.dome(110, top, reserve).safeDash!!
+            assertTrue("top=$top reserve=$reserve $r", cornersInside(r))
             assertTrue(r.x >= 0f && r.right <= AaLayout.DASH_W && r.y >= 0f && r.bottom <= AaLayout.DASH_H)
         }
     }
 
-    @Test fun squareIsNarrowerAndCapped() {
-        val wide = AaLayout.dome(110, AaSafeShape.WIDE, 80).safeDash!!
-        val square = AaLayout.dome(110, AaSafeShape.SQUARE, 80).safeDash!!
-        assertTrue(square.w < wide.w)
-        assertTrue(square.w / square.h <= AaLayout.SQUARE_ASPECT + 1e-3f)
-        assertEquals(wide.x + wide.w / 2, square.x + square.w / 2, 0.01f)   // still centred
-    }
-
-    @Test fun dockReserveRaisesTheBottomInset() {
+    @Test fun bottomReserveRaisesTheBottomInset() {
         val plain = AaLayout.dome(110).contentInsets
-        val docked = AaLayout.dome(110, reserveBottom = AaLayout.DOCK_RESERVE).contentInsets
-        assertTrue(docked.bottom > plain.bottom + 50)
+        val reserved = AaLayout.dome(110, reserveBottom = 36).contentInsets
+        assertTrue(reserved.bottom > plain.bottom + 50)
     }
 
     @Test fun dashPointsMapToTheFrame() {
@@ -74,13 +62,6 @@ class AaLayoutTest {
         assertEquals(56 to 0, g.frameToTouch(176, 90))
         assertNull(g.dashToFrame(0f, 0f))           // outside the placed map
         assertNotNull(g.dashToFrame(263f, 150f))
-    }
-
-    @Test fun bottomRailDensityCrossesTheBreakpoint() {
-        val g = AaLayout.dome(110)
-        val dpi = AaLayout.bottomRailDpi(g)
-        assertTrue(AaLayout.widthDp(AaLayout.dome(dpi)) < 450f)
-        assertTrue(AaLayout.widthDp(AaLayout.dome(dpi - 2)) >= 450f)
     }
 
     @Test fun zoomPointsParseAndFallBack() {
@@ -128,5 +109,29 @@ class AaLayoutTest {
         assertEquals(AaInsets(0, 0, AaLayout.AUTO_SIDE, AaLayout.AUTO_SIDE), AaLayout.adaptive(150).contentInsets)
         val small = AaLayout.adaptive(130).contentInsets
         assertTrue(small.top > 40 && small.left > 150)   // room to bring the top-left card inside
+    }
+
+    @Test fun navGivesTheDashItsTurnAndRemainingDistance() {
+        val nav = AaNav()
+        val pos = Pb().msg(1, Pb().msg(1, Pb().int(1, 350))).msg(2, Pb().msg(1, Pb().int(1, 12_400)))
+        nav.apply(AaNav.POSITION, PbMsg(pos.toBytes()))
+        assertEquals(350, nav.distanceMeters)
+        assertEquals(12_400, nav.remainingMeters)
+        val M = com.example.opendash.dash.nav.ManeuverType.TURN_RIGHT
+        assertEquals(M, AaNav.toManeuverType(8))                                    // TURN_NORMAL_RIGHT
+        assertEquals(com.example.opendash.dash.nav.ManeuverType.SLIGHT_LEFT, AaNav.toManeuverType(5))
+        assertEquals(com.example.opendash.dash.nav.ManeuverType.ROUNDABOUT, AaNav.toManeuverType(32))
+        assertEquals(com.example.opendash.dash.nav.ManeuverType.ARRIVE, AaNav.toManeuverType(39))
+        assertNull(AaNav.toManeuverType(-1))
+    }
+
+    @Test fun callStatusReadsRingingAndOngoingCalls() {
+        val call = AaCall()
+        call.apply(PbMsg(Pb().msg(1, Pb().int(1, 4).str(3, "+91 98").str(4, "Mom")).toBytes()))
+        assertEquals(AaController.CALL_RINGING, call.state); assertEquals("Mom", call.caller)
+        call.apply(PbMsg(Pb().msg(1, Pb().int(1, 1).str(3, "+91 98")).toBytes()))
+        assertEquals(AaController.CALL_ACTIVE, call.state); assertEquals("+91 98", call.caller)
+        call.apply(PbMsg(Pb().toBytes()))
+        assertEquals(AaController.CALL_NONE, call.state)
     }
 }

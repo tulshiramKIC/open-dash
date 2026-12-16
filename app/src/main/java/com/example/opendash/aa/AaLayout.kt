@@ -21,11 +21,11 @@ data class AaRectF(val x: Float, val y: Float, val w: Float, val h: Float) {
  *  CLASSIC = WayFindR's measured crop of the 560x300 UI with a blurred fill (proven fallback). */
 enum class AaLayoutMode { DOME, CLASSIC }
 
-/** WIDE = biggest safe area (Android Auto likely keeps a side rail).
- *  SQUARE = narrower, taller safe area (to try for a bottom dock). */
-/** TALL: starts high in the dome, narrower but ~30% taller, so Android Auto's side bar has room for all its icons. */
-/** AUTO: no safe area at all; the redesign (18.3 beta) lays itself out on the whole dome-shaped screen. */
-enum class AaSafeShape { WIDE, SQUARE, TALL, MAP, AUTO }
+/**
+ * MAP: Maps' turn card off the dash (a hidden top strip), OpenDash draws the turn; the bottom bar stays.
+ * AUTO: the redesign's own layout on the whole dome, only the curved sides trimmed.
+ */
+enum class AaSafeShape { MAP, AUTO }
 
 /** The dash's visible circle inside its 526x300 video frame (WayFindR's measurement, fw 11.63). */
 data class DashDome(
@@ -102,16 +102,8 @@ object AaLayout {
     const val DASH_W = 526
     const val DASH_H = 300
 
-    /** Width/height cap of the SQUARE safe area. */
-    const val SQUARE_ASPECT = 1.43f
-    const val DEFAULT_TOP_WIDE = 84   // 386x210: Wide's full width, 20 px taller than before
-    /** Wide's width is the dome's width at this row (386 px), whatever its top. */
-    const val WIDE_WIDTH_ROW = 104f
-    const val DEFAULT_TOP_SQUARE = 80
-    /** Just under OpenDash's clock pill (y 14–34). */
-    const val DEFAULT_TOP_TALL = 64   // ~314x230: the side bar's icons fit, cards stay readable
-    /** Room kept free at the bottom of the dome for OpenDash's own dock (dash px). */
-    const val DOCK_RESERVE = 36
+    /** Top of the plain dome layout's safe area (dash px): 386x190, the widest rectangle inside the glass. */
+    const val DEFAULT_TOP = 104
     /** Extra room inside the dome's edge at the safe area's corners (dash px). */
     const val CORNER_PAD = 10f
 
@@ -119,24 +111,15 @@ object AaLayout {
      * Largest axis-aligned rectangle (dash px) whose top edge is [topY] and that stays inside
      * the visible dome, [reserveBottom] px above the frame's bottom edge.
      */
-    fun safeRect(dome: DashDome, shape: AaSafeShape, topY: Float, reserveBottom: Float = 0f): AaRectF {
+    fun safeRect(dome: DashDome, topY: Float, reserveBottom: Float = 0f): AaRectF {
         val bottom = DASH_H - dome.border - reserveBottom
         val top = topY.coerceIn(dome.border, bottom - 40f)
         // The narrowest row is the one farthest from the circle's centre: one of the two edges.
         // CORNER_PAD: Android Auto's side-bar icons overhang the bar, so the top corners sit a little further in.
-        // WIDE keeps the width of a rectangle starting at WIDE_WIDTH_ROW even when it starts higher: it only grows
-        // taller, and its top corners then sit at the glass's edge (cards and the bar have rounded corners).
-        val widthRow = if (shape == AaSafeShape.WIDE) max(top, WIDE_WIDTH_ROW) else top
-        val half = min(dome.halfWidthAt(widthRow), dome.halfWidthAt(bottom)) - dome.border - CORNER_PAD
-        var left = max(dome.cx - half, dome.border)
+        val half = min(dome.halfWidthAt(top), dome.halfWidthAt(bottom)) - dome.border - CORNER_PAD
+        val left = max(dome.cx - half, dome.border)
         val right = min(dome.cx + half, DASH_W - dome.border)
-        var w = right - left
-        val h = bottom - top
-        if (shape == AaSafeShape.SQUARE) {
-            val maxW = h * SQUARE_ASPECT
-            if (w > maxW) { left += (w - maxW) / 2f; w = maxW }
-        }
-        return AaRectF(left, top, w, h)
+        return AaRectF(left, top, right - left, bottom - top)
     }
 
     /**
@@ -146,12 +129,7 @@ object AaLayout {
      */
     fun dome(
         dpi: Int,
-        shape: AaSafeShape = AaSafeShape.WIDE,
-        topY: Int = when (shape) {
-            AaSafeShape.WIDE -> DEFAULT_TOP_WIDE
-            AaSafeShape.SQUARE -> DEFAULT_TOP_SQUARE
-            AaSafeShape.TALL, AaSafeShape.MAP, AaSafeShape.AUTO -> DEFAULT_TOP_TALL
-        },
+        topY: Int = DEFAULT_TOP,
         reserveBottom: Int = 0,
         dome: DashDome = DashDome(),
     ): AaGeometry {
@@ -160,7 +138,7 @@ object AaLayout {
         val mTop = marginH / 2
         val mBottom = marginH - mTop
         val s = SRC_W / DASH_W.toFloat()                              // dash px → AA px
-        val safe = safeRect(dome, shape, topY.toFloat(), reserveBottom.toFloat())
+        val safe = safeRect(dome, topY.toFloat(), reserveBottom.toFloat())
         fun px(v: Float) = ceil(v * s - 1e-3f).toInt().coerceAtLeast(0)
         val content = AaInsets(
             top = px(safe.y),
@@ -290,8 +268,4 @@ object AaLayout {
 
     /** Android density width in dp the phone will lay out (rail turns horizontal below ~450 dp). */
     fun widthDp(g: AaGeometry): Float = g.uiWidth * 160f / g.dpi
-
-    /** Smallest DPI at which Android Auto should switch to a horizontal (bottom) rail. */
-    fun bottomRailDpi(g: AaGeometry, breakpointDp: Int = 450): Int =
-        ceil(g.uiWidth * 160.0 / breakpointDp).toInt() + 1
 }

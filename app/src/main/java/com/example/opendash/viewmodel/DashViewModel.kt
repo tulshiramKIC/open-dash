@@ -1219,6 +1219,28 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         location.start()   // the bike's speed for Android Auto (Maps already has GPS on, so little extra cost)
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
+            // Android Auto's next turn → the dash's own turn circle (icon, distance to turn, distance left),
+            // once a second like the map mode's engine. A real arrow there also keeps the joystick alive.
+            launch {
+                var wasActive = false
+                while (isActive) {
+                    val n = c.turn
+                    if (n.active && n.distanceMeters >= 0) {
+                        val (pv, pu) = toDashDistance(n.distanceMeters.toDouble())
+                        val (tv, tu) = toDashDistance(maxOf(n.remainingMeters, 0).toDouble())
+                        session.updateNavInfo(DashCommands.dashGlyph(com.example.opendash.aa.AaNav.toManeuverType(n.maneuver)),
+                            pv, pu, tv, tu, null)
+                        wasActive = true
+                    } else if (wasActive) {
+                        session.clearNavInfo()
+                        wasActive = false
+                    }
+                    // Caller on the dash's own call card while Android Auto reports a call.
+                    val who = c.caller
+                    if (who != lastAaCaller) { session.updateCall(who); lastAaCaller = who }
+                    delay(1_000)
+                }
+            }
             launch { c.preview.collect { if (it != null) _previewFrame.value = it } }
             launch { c.log.collect { _aaLog.value = it } }
         }
@@ -1251,7 +1273,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         // little: leaving OpenDash for a moment (Android Auto's screen) mustn't restart everything.
         aaStopJob?.cancel()
         aaStopJob = viewModelScope.launch {
-            delay(20_000)
+            // 3 minutes: a look at Maps or messages on the phone shouldn't cost a reconnect when you come back.
+            delay(180_000)
             if (!aaPreviewWanted && aaSink == null && !userWantsConnection) stopAndroidAuto()
         }
     }
@@ -1285,6 +1308,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private var aaRestartJob: kotlinx.coroutines.Job? = null
+    private var lastAaCaller: String? = null
 
     /** Touch from the Android Auto preview, in dash pixels (526x300): 0 down, 1 up, 2 move. */
     fun touchAndroidAuto(action: Int, x: Float, y: Float) { aa?.touchDash(action, x, y) }
@@ -2223,9 +2247,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun teardown() {
-        // Android Auto keeps running for the preview while its UI is open; the dash just stops getting it.
+        // Android Auto keeps running while its UI is open, and while the rider still wants the dash (a Wi-Fi drop
+        // mid-ride, screen off): the dash just stops getting it, and gets it again the moment it is back.
         aaSink = null
-        if (!aaPreviewWanted) stopAndroidAuto()
+        if (!aaPreviewWanted && !userWantsConnection) stopAndroidAuto()
         videoWatchdog?.cancel()
         session.idleGlyph = com.example.opendash.dash.protocol.DashCommands.GLYPH_NONE
         streamJob?.cancel(); streamJob = null

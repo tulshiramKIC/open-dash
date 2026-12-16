@@ -94,14 +94,13 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
-            val shapes = listOf(AaSafeShape.WIDE, AaSafeShape.TALL, AaSafeShape.MAP, AaSafeShape.AUTO)
+            // Map and Auto only: Wide and Tall gave Android Auto's side bar, which falls off the dome's edge.
+            val shapes = listOf(AaSafeShape.MAP, AaSafeShape.AUTO)
             AaChoice("Shape", when (o.shape) {
-                AaSafeShape.WIDE -> "Wide: wider cards, side bar can get cramped"
-                AaSafeShape.MAP -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
-                AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music, edges kept inside the glass"
-                else -> "Tall: whole side bar fits, cards a bit narrower"
-            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).takeIf { it >= 0 } ?: 2) { i ->
-                set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()
+                AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music"
+                else -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
+            }, Icons.Rounded.CropSquare, listOf("Map", "Auto"), shapes.indexOf(o.shape).takeIf { it >= 0 } ?: 0) { i ->
+                set { it.copy(shape = shapes[i]) }; vm.restartAndroidAuto()
             }
             AaDivider()
             AaListRow(Icons.Rounded.Gamepad, "Keep joystick alive", "Arrow in the dash's turn circle so the joystick keeps working",

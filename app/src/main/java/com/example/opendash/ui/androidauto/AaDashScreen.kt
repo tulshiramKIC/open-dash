@@ -154,7 +154,9 @@ internal fun AaDashScreen(vm: DashViewModel) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 listOf(
                     "Up / Down" to "Zoom the map in / out",
-                    "Press, Left or Right" to "Open Maps",
+                    "Left / Right" to "Previous / next track",
+                    "Press" to "Menu mode: the joystick moves through Android Auto, press selects (8 s idle: back to the map)",
+                    "Incoming call" to "Press answers, Left declines or hangs up",
                 ).forEach { (k, v) ->
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Text(k, fontWeight = FontWeight.Medium)

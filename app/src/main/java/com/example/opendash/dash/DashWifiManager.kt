@@ -53,7 +53,7 @@ class DashWifiManager(
         // The first join shows Android's approval picker; a request that times out while it is
         // open makes the rider's tap "stale" (ignored). Give a human time to approve.
         private const val CONNECT_TIMEOUT  = 120_000  // ms
-        private const val RECONNECT_DELAY  = 8_000L
+        private const val RECONNECT_DELAY  = 2_000L   // was 8 s: back on the dash sooner after a drop
         // Android returns this sentinel from WifiInfo.getSsid() when it can't read the SSID.
         private const val WifiManagerUnknownSsid = "<unknown ssid>"
     }
@@ -233,7 +233,9 @@ class DashWifiManager(
                     ssid   = pendingSsid,
                     error  = "Link lost — reconnecting…",
                 )
-                if (wantConnected) scheduleReconnect()
+                // Mid-ride drop (a gap in range, the bike restarting): keep an open-ended request instead of a timed
+                // one, so Android rejoins the moment the dash is back instead of giving up after a timeout.
+                if (wantConnected) { pendingWait = true; scheduleReconnect() }
             }
         }
         // Android 12+ redacts the SSID in callbacks unless asked for it, and the dash's

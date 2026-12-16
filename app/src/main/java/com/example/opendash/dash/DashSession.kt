@@ -176,6 +176,12 @@ class DashSession(private val scope: CoroutineScope) {
         }
     }
 
+    /** Guidance ended: back to the idle card (no turn figures). */
+    fun clearNavInfo() {
+        navActive = false
+        navChromeEnabled = false
+    }
+
     fun updateRouteCard(name: String) {
         destinationName = name.ifBlank { "OpenDash" }
         navActive = false   // new destination — old figures are stale until the next updateNavInfo

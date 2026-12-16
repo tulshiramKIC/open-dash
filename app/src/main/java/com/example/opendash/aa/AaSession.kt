@@ -10,6 +10,23 @@ import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+/** The phone's call, from Android Auto's phone status channel. */
+class AaCall {
+    /** AaController.CALL_NONE / CALL_RINGING / CALL_ACTIVE */
+    @Volatile var state = 0
+    @Volatile var caller = ""
+
+    /** PhoneStatus: 1 calls { 1 state, 3 number, 4 caller id }; states 4 incoming, 1/2/5/6 in a call, 3 hanging up. */
+    fun apply(pb: PbMsg) {
+        val calls = pb.msgs(1)
+        val ringing = calls.firstOrNull { it.int(1) == 4 }
+        val live = calls.firstOrNull { it.int(1) in setOf(1, 2, 5, 6) }
+        val c = ringing ?: live
+        state = when { ringing != null -> 1; live != null -> 2; else -> 0 }
+        caller = c?.let { it.str(4).ifBlank { it.str(3) } }.orEmpty()
+    }
+}
+
 /** What the phone is playing, from Android Auto's media status channel. */
 class AaNowPlaying {
     @Volatile var title = ""
@@ -40,6 +57,8 @@ class AaSession(
     private val compat: Int = 0,
     /** Turn-by-turn from Android Auto (MAP shape only: Maps' own card is off the dash). */
     private val nav: AaNav? = null,
+    /** The phone's call state (caller on the dash, joystick answer/decline). */
+    private val call: AaCall? = null,
 ) {
     companion object {
         private const val TAG = "AaSession"
@@ -52,6 +71,8 @@ class AaSession(
         const val CH_MIC = 7
         const val CH_MEDIA_STATUS = 10
         const val CH_NAV = 8
+        const val CH_PHONE = 12
+        const val PHONE_STATUS = 0x8001
 
         const val VERSION_RESPONSE = 0x0002
         const val VERSION_REQUEST = 0x0001
@@ -107,6 +128,13 @@ class AaSession(
         const val KEY_NEXT = 87
         const val KEY_PREVIOUS = 88
         const val KEY_HOME = 3
+        const val KEY_CALL = 5
+        const val KEY_ENDCALL = 6
+        const val KEY_DPAD_UP = 19
+        const val KEY_DPAD_DOWN = 20
+        const val KEY_DPAD_LEFT = 21
+        const val KEY_DPAD_RIGHT = 22
+        const val KEY_DPAD_CENTER = 23
         const val KEY_BACK = 4
 
         /** ServiceDiscoveryResponse.session_configuration bits: the head unit draws its own clock
@@ -293,6 +321,7 @@ class AaSession(
             CH_INPUT -> if (m.id == BINDING_REQUEST) t.send(CH_INPUT, BINDING_RESPONSE, Pb().int(1, 0).toBytes())
             CH_MEDIA_STATUS -> mediaStatus(m)
             CH_NAV -> nav?.let { n -> runCatching { n.apply(m.id, m.pb()) } }
+            CH_PHONE -> if (m.id == PHONE_STATUS) call?.let { c -> runCatching { c.apply(m.pb()) } }
         }
     }
 
@@ -345,8 +374,8 @@ class AaSession(
         val sensors = Pb().msg(1, Pb().int(1, SENSOR_DRIVING_STATUS)).msg(1, Pb().int(1, SENSOR_NIGHT))
             .apply { if (compat == 0) msg(1, Pb().int(1, SENSOR_SPEED)) }
         val keys = listOf(KEY_HOME, KEY_BACK, 19, 20, 21, 22, 23, KEY_SEARCH, KEY_PLAY_PAUSE, KEY_NEXT, KEY_PREVIOUS,
-            KEY_MEDIA, KEY_NAVIGATION, KEY_TEL, KEY_SCROLL_WHEEL)
-            .filter { compat < 2 || it != KEY_SEARCH }   // level 2: WayFindR's exact key list
+            KEY_MEDIA, KEY_NAVIGATION, KEY_TEL, KEY_SCROLL_WHEEL, KEY_CALL, KEY_ENDCALL)
+            .filter { compat < 2 || (it != KEY_SEARCH && it != KEY_CALL && it != KEY_ENDCALL) }   // level 2: WayFindR's exact list
         val input = Pb().apply { keys.forEach { int(1, it) } }.msg(2, Pb().int(1, g.uiWidth).int(2, g.uiHeight))
         val mic = Pb().int(1, 1).msg(2, audioConfig)
         val systemAudio = Pb().int(1, 1).int(2, 2).msg(3, audioConfig).bool(5, true)
@@ -363,6 +392,8 @@ class AaSession(
             .apply {
                 // Navigation status service (field 8): min interval 1 s, type 2 = image codes only.
                 if (nav != null && compat == 0) msg(1, channel(CH_NAV, 8, Pb().int(1, 1000).int(2, 2)))
+                // Phone status service (field 10): Android Auto then sends the calls, with the caller.
+                if (call != null && compat == 0) msg(1, channel(CH_PHONE, 10, Pb()))
             }
             .msg(1, channel(CH_SYSTEM_AUDIO, 3, systemAudio))
             .str(2, "OpenDash")
