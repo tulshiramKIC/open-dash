@@ -58,9 +58,19 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
     var zoomDialog by remember { mutableStateOf(false) }
     var portDialog by remember { mutableStateOf(false) }
     fun set(change: (AaOptions) -> AaOptions) = AaSettings.update(change)
+    var showSetup by remember { mutableStateOf(false) }
+    if (showSetup) com.example.opendash.ui.screens.BikeSetupSheet(vm) { showSetup = false }
 
     AaPage("Settings") {
         AaCard {
+            // Same checklist as OpenDash map mode: one Fix button per permission / step.
+            val setupDone = remember(showSetup) { com.example.opendash.ui.screens.BikeSetup.doneCount(ctx, vm) }
+            val total = com.example.opendash.ui.screens.BikeSetup.TOTAL
+            AaListRow(Icons.Rounded.TwoWheeler, "Bike setup",
+                if (setupDone == total) "All set" else "$setupDone of $total done. Tap to fix",
+                onClick = { showSetup = true },
+                trailing = { AaStatusDot(if (setupDone == total) AaOk else MaterialTheme.colorScheme.error) })
+            AaDivider()
             AaListRow(Icons.Rounded.PhoneAndroid, "Head unit server",
                 if (hus) "Running · Android Auto: ${aaText(true, aaState)}" else "Off. Tap to open Android Auto, then ⋮ → Start head unit server",
                 onClick = { startHeadUnitServer(ctx) }, trailing = { AaStatusDot(if (hus) AaOk else MaterialTheme.colorScheme.outline) })
@@ -70,79 +80,25 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
             })
         }
 
-        AaSectionTitle("Connection")
-        AaCard {
-            val methods = listOf("auto", "self", "server")
-            AaChoice("Connect to Android Auto", when (o.connection) {
-                "self" -> "Self mode: Android Auto connects to OpenDash (Android Auto 17.3 and older only)"
-                "server" -> "Head unit server: needs Android Auto's developer mode and its server started"
-                else -> "Automatic: head unit server on Android Auto 17.4+ (wakes Android Auto first), self mode on older"
-            }, Icons.Rounded.Lan, listOf("Automatic", "Self mode", "Server"), methods.indexOf(o.connection).coerceAtLeast(0)) { i ->
-                set { it.copy(connection = methods[i]) }; vm.restartAndroidAuto()
-            }
-        }
-
+        // Only what Android Auto's own settings don't cover. Layout, connection method, seat, theme and the
+        // rest are fixed to what works on the dash (see AaSettings.init).
         AaSectionTitle("Picture on the dash")
         AaCard {
-            AaChoice("Layout", when (o.layout) {
-                AaLayoutMode.DOME -> "Map edge to edge, controls kept inside the circle"
-                AaLayoutMode.CLASSIC -> "WayFindR's tested crop with a blurred fill"
-            }, Icons.Rounded.Crop, listOf("Full dome", "Classic"), o.layout.ordinal) { i -> set { it.copy(layout = AaLayoutMode.entries[i]) } }
-            if (o.layout == AaLayoutMode.DOME) {
-                AaDivider()
-                val ci = o.geometry().contentInsets
-                AaChoice("Safe area", "Insets ${ci.top} · ${ci.bottom} · ${ci.left} · ${ci.right} (top, bottom, left, right)",
-                    Icons.Rounded.CropSquare, listOf("Wide", "Square"), o.shape.ordinal) { i -> set { it.copy(shape = AaSafeShape.entries[i], safeTop = 0) } }
-                AaDivider()
-                val g = o.geometry()
-                val rail = AaLayout.bottomRailDpi(g)
-                val dpis = listOf(130, 150, 180, rail)
-                AaChoice("Text and button size", "${o.dpi} dpi · ${"%.0f".format(AaLayout.widthDp(g))} dp wide" +
-                    if (o.dpi >= rail) " · bottom bar" else "", Icons.Rounded.TextFields,
-                    listOf("Small", "Medium", "Large", "Bottom bar"), dpis.indexOf(o.dpi).coerceAtLeast(0)) { i -> set { it.copy(dpi = dpis[i]) } }
+            val dpis = listOf(130, 150, 180)
+            AaChoice("Text and button size", "${o.dpi} dpi", Icons.Rounded.TextFields,
+                listOf("Small", "Medium", "Large"), dpis.indexOf(o.dpi).coerceAtLeast(1)) { i ->
+                set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
-            AaChoice("Driver seat", "Match Android Auto's own driver seat setting", Icons.Rounded.TwoWheeler,
-                listOf("Left", "Right"), if (o.leftSeat) 0 else 1) { i -> set { it.copy(leftSeat = i == 0) } }
-            AaDivider()
-            AaChoice("Android Auto look", null, Icons.Rounded.Contrast, listOf("Auto", "Light", "Dark"), o.theme) { i -> set { it.copy(theme = i) } }
-        }
-
-        AaSectionTitle("On top of Android Auto")
-        AaCard {
-            AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome, drawn by OpenDash",
+            AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome",
                 onClick = { set { it.copy(ownStatusStrip = !it.ownStatusStrip) } }) {
                 Switch(o.ownStatusStrip, { v -> set { it.copy(ownStatusStrip = v) } })
             }
             AaDivider()
-            val launches = listOf("maps", "media", "none")
-            AaChoice("Open on connect", "Shown full screen when Android Auto starts", Icons.Rounded.OpenInNew,
-                listOf("Maps", "Music", "Nothing"), launches.indexOf(o.launch).coerceAtLeast(0)) { i -> set { it.copy(launch = launches[i]) } }
-        }
-
-        AaSectionTitle("Joystick")
-        AaCard {
             AaListRow(Icons.Rounded.Gamepad, "Keep joystick alive", "Arrow in the dash's turn circle so the joystick keeps working",
                 onClick = { set { it.copy(keepJoystickAlive = !it.keepJoystickAlive) } }) {
                 Switch(o.keepJoystickAlive, { v -> set { it.copy(keepJoystickAlive = v) } })
             }
-            AaDivider()
-            AaListRow(Icons.Rounded.ZoomIn, "Zoom",
-                if (o.zoomIn.isNotBlank()) "Taps Maps' zoom buttons at ${o.zoomIn} / ${o.zoomOut}"
-                else if (o.layout == AaLayoutMode.CLASSIC) "Taps Maps' zoom buttons (measured spots)"
-                else "Turns Android Auto's rotary wheel. Tap to set button spots instead",
-                onClick = { zoomDialog = true })
-        }
-
-        AaSectionTitle("Advanced")
-        AaCard {
-            AaListRow(Icons.Rounded.CameraAlt, "Save Android Auto frame", "The full 800x480 picture, to measure button spots", onClick = {
-                vm.captureAndroidAutoFrame { p -> Toast.makeText(ctx, p?.let { "Saved: $it" } ?: "No Android Auto picture yet", Toast.LENGTH_LONG).show() }
-            })
-            AaDivider()
-            AaListRow(Icons.Rounded.Lan, "Head unit server port", "${o.husPort}", onClick = { portDialog = true })
-            AaDivider()
-            AaListRow(Icons.Rounded.TwoWheeler, "Apply changes now", "Restarts Android Auto on the dash", onClick = { vm.restartAndroidAuto() })
         }
 
         AaSectionTitle("Mode")

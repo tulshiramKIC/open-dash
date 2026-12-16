@@ -92,25 +92,14 @@ object AaSettings {
         _mode.value = runCatching { StreamMode.valueOf(p.getString("mode", null)!!) }.getOrDefault(StreamMode.LEGACY)
         _askOnLaunch.value = p.getBoolean("ask_on_launch", true)
         val d = AaOptions()
-        _options.value = AaOptions(
-            layout = runCatching { AaLayoutMode.valueOf(p.getString("layout", null)!!) }.getOrDefault(d.layout),
-            shape = runCatching { AaSafeShape.valueOf(p.getString("shape", null)!!) }.getOrDefault(d.shape),
-            safeTop = p.getInt("safe_top", d.safeTop),
-            // 1.3.16: old default 110 → 180 (bigger UI on the dome); a size picked on purpose is kept.
+        // Only size, clock and joystick are settable now; everything else is fixed to what works on the dash
+        // (older builds may have stored other values: they are ignored).
+        _options.value = d.copy(
             dpi = p.getInt("dpi", d.dpi).let { v -> val ver = p.getInt("defaults_v", 1)
-                if ((v == 110 && ver < 2) || (v == 180 && ver < 3)) d.dpi else v },
-            leftSeat = p.getBoolean("left_seat", d.leftSeat),
-            theme = p.getInt("theme", d.theme),
+                if (v !in listOf(130, 150, 180) || (v == 180 && ver < 3)) d.dpi else v },
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
-            dock = DockMode.OFF, // shortcuts bar removed
-            launch = p.getString("launch", d.launch) ?: d.launch,
-            husPort = p.getInt("hus_port", d.husPort),
-            connection = p.getString("connection", d.connection) ?: d.connection,
-            fps = p.getInt("fps", d.fps).let { if (it == 4 && p.getInt("defaults_v", 1) < 3) d.fps else it },
-            bitrate = p.getInt("bitrate", d.bitrate).let { if (it == 200_000 && p.getInt("defaults_v", 1) < 3) d.bitrate else it },
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
-            zoomIn = p.getString("zoom_in", d.zoomIn) ?: "",
-            zoomOut = p.getString("zoom_out", d.zoomOut) ?: "",
+            dock = DockMode.OFF,
         )
     }
 

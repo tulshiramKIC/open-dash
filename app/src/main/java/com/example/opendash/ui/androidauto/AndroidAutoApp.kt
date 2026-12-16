@@ -63,6 +63,16 @@ fun AndroidAutoApp(dashViewModel: DashViewModel = viewModel()) {
     }
     // Self mode needs OpenDash's visible screen to open Android Auto's startup screen.
     val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    // First time in Android Auto mode: the same Bike setup checklist (permissions, battery, pairing) as map mode.
+    val setupCtx = androidx.compose.ui.platform.LocalContext.current
+    var firstSetup by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(!com.example.opendash.ui.screens.BikeSetup.shownOnce(setupCtx) ||
+            com.example.opendash.ui.screens.BikeSetup.doneCount(setupCtx, dashViewModel) < com.example.opendash.ui.screens.BikeSetup.TOTAL - 1)
+    }
+    if (firstSetup) com.example.opendash.ui.screens.BikeSetupSheet(dashViewModel) {
+        com.example.opendash.ui.screens.BikeSetup.markShown(setupCtx); firstSetup = false
+    }
+
     androidx.compose.runtime.DisposableEffect(activity) {
         com.example.opendash.aa.AaSelfMode.host = activity
         onDispose { if (com.example.opendash.aa.AaSelfMode.host === activity) com.example.opendash.aa.AaSelfMode.host = null }
