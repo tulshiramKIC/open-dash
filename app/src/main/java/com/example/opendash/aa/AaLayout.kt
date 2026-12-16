@@ -188,7 +188,9 @@ object AaLayout {
             marginWidth = 0,
             marginHeight = 0,
             margins = AaInsets(0, 0, 0, 0),
-            contentInsets = AaInsets(top = 0, bottom = 10, left = 0, right = 85),
+            // left 230: with the redesign's bottom taskbar there is no side bar, and Maps' ETA panel sits at the
+            // left of the content; 230 keeps it clear of the dome's curved edge (visible from ~x 207 here).
+            contentInsets = AaInsets(top = 0, bottom = 10, left = MAP_LEFT_INSET, right = 85),
             sendUiConfig = true,
             crop = crop,
             dst = AaRect(0, 0, DASH_W, DASH_H),
@@ -199,6 +201,7 @@ object AaLayout {
 
     /** Left strip (side bar) hidden by the MAP shape, in Android Auto px; the top strip follows from the aspect. */
     const val MAP_CROP_X = 150
+    const val MAP_LEFT_INSET = 230
 
     /**
      * WayFindR Dash Bridge's layout, measured on the bike (DPI 110, margins 240x180): the map and

@@ -95,7 +95,7 @@ class AaLayoutTest {
         assertEquals(AaLayout.SRC_W, g.crop.x + g.crop.w)
         assertEquals(AaLayout.SRC_H, g.crop.y + g.crop.h)
         assertEquals(526f / 300f, g.crop.w.toFloat() / g.crop.h, 0.01f)
-        assertEquals(AaInsets(0, 10, 0, 85), g.contentInsets)
+        assertEquals(AaInsets(0, 10, AaLayout.MAP_LEFT_INSET, 85), g.contentInsets)
         assertEquals(800, g.uiWidth); assertEquals(480, g.uiHeight)
     }
 
