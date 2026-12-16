@@ -69,8 +69,14 @@ class AaVideoPipeline(
             void main() { gl_Position = vec4(aPos, 0.0, 1.0); vTex = (uTexM * vec4(aTex, 0.0, 1.0)).xy; }"""
         private const val FS_OES = """
             #extension GL_OES_EGL_image_external : require
-            precision mediump float; varying vec2 vTex; uniform samplerExternalOES uTex;
-            void main() { gl_FragColor = texture2D(uTex, vTex); }"""
+            precision highp float; varying vec2 vTex; uniform samplerExternalOES uTex; uniform vec2 uSpread;
+            // 4 bilinear taps (a box over ~1.5 source pixels): a clean 800 -> 526 shrink, so thin text and
+            // road lines don't shimmer. uSpread = 0 for the 2x phone preview (no shrink there).
+            void main() {
+                vec4 c = texture2D(uTex, vTex + vec2(-uSpread.x, -uSpread.y)) + texture2D(uTex, vTex + vec2(uSpread.x, -uSpread.y))
+                       + texture2D(uTex, vTex + vec2(-uSpread.x, uSpread.y)) + texture2D(uTex, vTex + vec2(uSpread.x, uSpread.y));
+                gl_FragColor = c * 0.25;
+            }"""
         private const val FS_2D = """
             precision mediump float; varying vec2 vTex; uniform sampler2D uTex; uniform vec2 uStep; uniform float uBright;
             void main() {
@@ -132,6 +138,8 @@ class AaVideoPipeline(
     private val previewBuf: ByteBuffer = ByteBuffer.allocateDirect(PREVIEW_W * PREVIEW_H * 4).order(ByteOrder.nativeOrder())
     /** The phone preview is drawn at 2x from Android Auto's own picture, not stretched from the 526x300 dash frame. */
     private var previewFbo = 0
+    /** Box-filter the Android Auto picture (dash frame: shrinking); off for the 2x preview. */
+    private var oesSpread = true
 
     fun start() = gl.post {
         try {
@@ -481,7 +489,8 @@ class AaVideoPipeline(
             updateWaitingCard()
             draw2d(waitingTex, AaRect(0, 0, WIDTH, HEIGHT), flipV = true)
         }
-        if (onPreview != null && tick++ % fps.coerceIn(1, 15) == 0L) preview()
+        // Phone preview ~3 times a second (was once): smooth enough to follow, cheap to read back.
+        if (onPreview != null && tick++ % (fps.coerceIn(1, 15) / 3).coerceAtLeast(1) == 0L) preview()
         EGLExt.eglPresentationTimeANDROID(display, surface, System.nanoTime())
         EGL14.eglSwapBuffers(display, surface)
     }
@@ -531,7 +540,9 @@ class AaVideoPipeline(
                 target(previewFbo, PREVIEW_W, PREVIEW_H)
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                oesSpread = false
                 composite(g)   // coordinates stay in dash px; only the viewport is bigger
+                oesSpread = true
                 overlay()
             }
             previewBuf.clear()
@@ -560,6 +571,9 @@ class AaVideoPipeline(
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(oesProg, "uTex"), 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(oesProg, "uTexM"), 1, false, stMatrix, 0)
+        // Spread in texture units: ~0.38 of a source pixel each way when shrinking, none when not.
+        val k = if (oesSpread) 0.38f else 0f
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(oesProg, "uSpread"), k / SRC_W, k / SRC_H)
         drawQuad(oesProg, dst, w, h, sx / SRC_W, 1f - sy / SRC_H, (sx + sw) / SRC_W, 1f - (sy + sh) / SRC_H)
     }
 

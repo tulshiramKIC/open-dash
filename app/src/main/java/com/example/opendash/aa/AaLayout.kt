@@ -101,6 +101,8 @@ object AaLayout {
     const val DEFAULT_TOP_SQUARE = 80
     /** Room kept free at the bottom of the dome for OpenDash's own dock (dash px). */
     const val DOCK_RESERVE = 36
+    /** Extra room inside the dome's edge at the safe area's corners (dash px). */
+    const val CORNER_PAD = 10f
 
     /**
      * Largest axis-aligned rectangle (dash px) whose top edge is [topY] and that stays inside
@@ -110,7 +112,8 @@ object AaLayout {
         val bottom = DASH_H - dome.border - reserveBottom
         val top = topY.coerceIn(dome.border, bottom - 40f)
         // The narrowest row is the one farthest from the circle's centre: one of the two edges.
-        val half = min(dome.halfWidthAt(top), dome.halfWidthAt(bottom)) - dome.border
+        // CORNER_PAD: Android Auto's side-bar icons overhang the bar, so the top corners sit a little further in.
+        val half = min(dome.halfWidthAt(top), dome.halfWidthAt(bottom)) - dome.border - CORNER_PAD
         var left = max(dome.cx - half, dome.border)
         val right = min(dome.cx + half, DASH_W - dome.border)
         var w = right - left

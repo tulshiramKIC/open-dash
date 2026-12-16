@@ -96,7 +96,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 AaDivider()
                 val g = o.geometry()
                 val rail = AaLayout.bottomRailDpi(g)
-                val dpis = listOf(130, 160, 180, rail)
+                val dpis = listOf(130, 150, 180, rail)
                 AaChoice("Text and button size", "${o.dpi} dpi · ${"%.0f".format(AaLayout.widthDp(g))} dp wide" +
                     if (o.dpi >= rail) " · bottom bar" else "", Icons.Rounded.TextFields,
                     listOf("Small", "Medium", "Large", "Bottom bar"), dpis.indexOf(o.dpi).coerceAtLeast(0)) { i -> set { it.copy(dpi = dpis[i]) } }

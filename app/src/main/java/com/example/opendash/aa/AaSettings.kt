@@ -18,7 +18,7 @@ data class AaOptions(
     val shape: AaSafeShape = AaSafeShape.WIDE,
     /** Top edge of the safe area in dash px; 0 = the shape's default. */
     val safeTop: Int = 0,
-    val dpi: Int = 180,   // REau's default: Android Auto draws ~1.6x larger than at 110
+    val dpi: Int = 150,   // big enough to read, small enough to leave map around the cards
     val leftSeat: Boolean = true,
     /** 0 auto, 1 light, 2 dark (UiConfig.ui_theme). */
     val theme: Int = 0,
@@ -30,8 +30,8 @@ data class AaOptions(
     val husPort: Int = 5277,
     /** auto | server | self: how to reach Android Auto (see AaController.loop). */
     val connection: String = "auto",
-    val fps: Int = 4,
-    val bitrate: Int = 200_000,
+    val fps: Int = 6,   // REau's full rate on the bike (dash decodes in software; 6 is proven)
+    val bitrate: Int = 400_000,   // REau's ceiling on the bike; same size/fps, fewer blocky frames
     /** Keep a "continue" glyph in the dash's turn circle when not navigating: the dash only
      *  sends map-mode joystick presses while the circle shows a symbol (WayFindR finding). */
     val keepJoystickAlive: Boolean = true,
@@ -97,7 +97,8 @@ object AaSettings {
             shape = runCatching { AaSafeShape.valueOf(p.getString("shape", null)!!) }.getOrDefault(d.shape),
             safeTop = p.getInt("safe_top", d.safeTop),
             // 1.3.16: old default 110 → 180 (bigger UI on the dome); a size picked on purpose is kept.
-            dpi = p.getInt("dpi", d.dpi).let { if (it == 110 && p.getInt("defaults_v", 1) < 2) d.dpi else it },
+            dpi = p.getInt("dpi", d.dpi).let { v -> val ver = p.getInt("defaults_v", 1)
+                if ((v == 110 && ver < 2) || (v == 180 && ver < 3)) d.dpi else v },
             leftSeat = p.getBoolean("left_seat", d.leftSeat),
             theme = p.getInt("theme", d.theme),
             ownStatusStrip = p.getBoolean("own_status", d.ownStatusStrip),
@@ -105,8 +106,8 @@ object AaSettings {
             launch = p.getString("launch", d.launch) ?: d.launch,
             husPort = p.getInt("hus_port", d.husPort),
             connection = p.getString("connection", d.connection) ?: d.connection,
-            fps = p.getInt("fps", d.fps),
-            bitrate = p.getInt("bitrate", d.bitrate),
+            fps = p.getInt("fps", d.fps).let { if (it == 4 && p.getInt("defaults_v", 1) < 3) d.fps else it },
+            bitrate = p.getInt("bitrate", d.bitrate).let { if (it == 200_000 && p.getInt("defaults_v", 1) < 3) d.bitrate else it },
             keepJoystickAlive = p.getBoolean("keep_joystick", d.keepJoystickAlive),
             zoomIn = p.getString("zoom_in", d.zoomIn) ?: "",
             zoomOut = p.getString("zoom_out", d.zoomOut) ?: "",
@@ -136,7 +137,7 @@ object AaSettings {
         _options.value = o
         prefs?.edit()?.apply {
             putString("layout", o.layout.name); putString("shape", o.shape.name)
-            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 2)
+            putInt("safe_top", o.safeTop); putInt("dpi", o.dpi); putBoolean("left_seat", o.leftSeat); putInt("defaults_v", 3)
             putInt("theme", o.theme); putBoolean("own_status", o.ownStatusStrip); putString("dock", o.dock.name)
             putString("launch", o.launch); putInt("hus_port", o.husPort); putString("connection", o.connection); putInt("fps", o.fps)
             putInt("bitrate", o.bitrate); putBoolean("keep_joystick", o.keepJoystickAlive)
