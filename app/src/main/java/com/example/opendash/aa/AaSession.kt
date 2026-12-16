@@ -67,6 +67,7 @@ class AaSession(
         const val NAVIGATION_FOCUS_RESPONSE = 0x000e
         const val SHUTDOWN_REQUEST = 0x000f
         const val SHUTDOWN_RESPONSE = 0x0010
+        private const val BYE_WAIT_MS = 400L
         const val AUDIO_FOCUS_REQUEST = 0x0012
         const val AUDIO_FOCUS_RESPONSE = 0x0013
 
@@ -188,7 +189,19 @@ class AaSession(
         }
     }
 
-    fun close() { transport?.close() }
+    /**
+     * Ends the session the way a head unit should: a shutdown request ("bye", reason 1 = quit) first, then the
+     * socket. Without it Android Auto's head unit server keeps the old session for a while and the next dial
+     * (a settings change restarts the session) gets no answer; reopening the app only "fixed" it by time.
+     */
+    fun close() {
+        val t = transport ?: return
+        if (connected) {
+            runCatching { t.send(CH_CONTROL, SHUTDOWN_REQUEST, Pb().int(1, 1).toBytes()) }
+            runCatching { Thread.sleep(BYE_WAIT_MS) }   // time for the phone's shutdown response
+        }
+        t.close()
+    }
 
     // ── Input (joystick → Android Auto) ─────────────────────────────────────────
 

@@ -89,7 +89,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
             AaChoice("Text and button size",
                 if (capped) "${o.dpi} dpi, Auto shape uses ${AaLayout.AUTO_MAX_DPI} to keep its bottom bar" else "${o.dpi} dpi",
                 Icons.Rounded.TextFields,
-                listOf("Small", "Medium", "Large"), dpis.indexOf(o.dpi).coerceAtLeast(1)) { i ->
+                listOf("Small", "Medium", "Large"), dpis.indexOf(o.dpi).takeIf { it >= 0 } ?: 1) { i ->
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
@@ -99,7 +99,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 AaSafeShape.MAP -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
                 AaSafeShape.AUTO -> "Auto: the redesign's own layout, bottom bar with music, edges kept inside the glass"
                 else -> "Tall: whole side bar fits, cards a bit narrower"
-            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).coerceAtLeast(2)) { i ->
+            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).takeIf { it >= 0 } ?: 2) { i ->
                 set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()
             }
             AaDivider()

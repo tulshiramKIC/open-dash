@@ -1202,7 +1202,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
      * OpenDash as a connected vehicle) or the dash streams it. Frames reach the dash only
      * through [aaSink], set while the dash streams.
      */
-    private fun ensureAndroidAuto() {
+    private fun ensureAndroidAuto(warm: Boolean = false) {
         if (aa != null) return
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
         val c = com.example.opendash.aa.AaController(getApplication(), { data, key -> aaSink?.invoke(data, key) }) {
@@ -1212,6 +1212,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
                 else -> location.location.value.let { com.example.opendash.data.NavSettings.isNight(it?.latitude, it?.longitude) }
             }
         }
+        c.warmStart = warm
         aa = c
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
@@ -1272,8 +1273,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             val old = aa
             aaStateJob?.cancel(); aaStateJob = null
             aa = null
-            withContext(Dispatchers.IO) { old?.stop() }
-            ensureAndroidAuto()
+            withContext(Dispatchers.IO) { old?.stop(waitForBye = true) }   // bye to Android Auto before dialling again
+            ensureAndroidAuto(warm = old != null)
             aaSink = sink
             aa?.requestKeyFrame()
         }

@@ -48,6 +48,8 @@ class AaController(
     companion object {
         /** When Android Auto was last woken (elapsedRealtime), shared by every controller. */
         @Volatile private var lastWakeAt = 0L
+        /** Lifts the 2-minute wake limit for one wake (a settings restart is not the redirect loop). */
+        fun allowWake() { lastWakeAt = 0L }
         private const val TAG = "AaController"
         private const val DOCK_TIMEOUT_MS = 6_000L
         private const val DOCK_SLOT = 30f
@@ -113,10 +115,18 @@ class AaController(
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
     }
 
-    fun stop() {
+    /** Set before [start] when this replaces a session that was just running (settings change). */
+    @Volatile var warmStart = false
+
+    /**
+     * [waitForBye]: block until Android Auto has been told goodbye (the settings restart does this off the UI
+     * thread, so the next dial finds the server free); otherwise the goodbye goes out on its own thread.
+     */
+    fun stop(waitForBye: Boolean = false) {
         if (!running) return
         running = false
-        session?.close()
+        val s = session
+        if (waitForBye) s?.close() else Thread({ s?.close() }, "aa-bye").start()
         AaSelfMode.close(selfServer); selfServer = null
         worker?.interrupt()
         timers.shutdownNow()
@@ -189,7 +199,10 @@ class AaController(
             "server" -> false
             else -> callInEra()
         }
-        var woken = false
+        // A restart from a settings change: Android Auto was answering a moment ago, so don't open its screen
+        // before dialling (that bounced the rider out of OpenDash), but do allow a wake if it then stays silent.
+        var woken = warmStart
+        if (warmStart) allowWake()   // the one wake, if it comes to that, isn't held back by the 2-minute limit
         // The decoder needs the compositor's surface, made on the GL thread at start.
         try {
             var waited = 0
@@ -203,7 +216,10 @@ class AaController(
                 useSelf = true
             }
             // Through the head unit server: wake Android Auto before the first dial and after a silent one.
-            if (!useSelf && serverReachable() && (!woken || silentServer > 0)) {
+            // After a settings restart the goodbye frees the server, so a slow answer gets two more tries before
+            // Android Auto's screen is opened (that's the jump to Android Auto riders saw on every settings change).
+            val silentLimit = if (warmStart) 3 else 1
+            if (!useSelf && serverReachable() && (!woken || silentServer >= silentLimit)) {
                 wakeAndroidAuto()
                 woken = true
             }
@@ -291,8 +307,9 @@ class AaController(
                     note("Head unit server didn't answer: switching to self mode")
                     useSelf = true
                     backoff = 2_000L
-                } else if (silentServer <= 2) {
-                    note("Android Auto didn't answer: waking it and trying again")
+                } else if (silentServer <= (if (warmStart) 4 else 2)) {
+                    note(if (warmStart && silentServer < 3) "Android Auto didn't answer yet: trying again"
+                         else "Android Auto didn't answer: waking it and trying again")
                     backoff = 2_000L
                 } else {
                     note("Still silent: in Android Auto, ⋮ → Stop head unit server, then Start it again.")

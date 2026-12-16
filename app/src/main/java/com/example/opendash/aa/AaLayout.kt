@@ -199,7 +199,8 @@ object AaLayout {
             margins = AaInsets(0, 0, 0, 0),
             // left 230: with the redesign's bottom taskbar there is no side bar, and Maps' ETA panel sits at the
             // left of the content; 230 keeps it clear of the dome's curved edge (visible from ~x 207 here).
-            contentInsets = AaInsets(top = 0, bottom = 10, left = crop.x + MAP_LEFT_PAD, right = 85),
+            // bottom 0: the bottom bar sits on the frame's bottom edge (fully visible on the dash, side to side).
+            contentInsets = AaInsets(top = 0, bottom = 0, left = crop.x + MAP_LEFT_PAD, right = 85),
             sendUiConfig = true,
             crop = crop,
             dst = AaRect(0, 0, DASH_W, DASH_H),
