@@ -1,14 +1,11 @@
 package com.example.opendash.aa
 
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.os.BatteryManager
 import com.example.opendash.util.DebugLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,7 +110,6 @@ class AaController(
             if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery optimized" else ", battery unrestricted")
         worker = Thread(::loop, "aa-session").apply { isDaemon = true; start() }
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
-        timers.scheduleWithFixedDelay(::refreshBattery, 0, 30, TimeUnit.SECONDS)
     }
 
     fun stop() {
@@ -370,17 +366,6 @@ class AaController(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-    @Volatile private var batteryPct = -1
-
-    private fun refreshBattery() {
-        batteryPct = runCatching {
-            val i: Intent? = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-            if (level < 0) -1 else level * 100 / scale
-        }.getOrDefault(-1)
-    }
-
     private fun waitingText(): Pair<String, String> = when (_state.value.status) {
         Status.CONNECTING, Status.STARTING -> "Connecting to Android Auto" to "Phone: Android Auto, head unit server"
         else -> "Waiting for Android Auto" to
@@ -397,27 +382,15 @@ class AaController(
         }
     }
 
-    /** Clock + battery, top centre where the dome is still ~180 px wide. */
+    /** Clock only, top centre where the dome is still ~180 px wide. */
     private fun drawStatusStrip(c: Canvas, w: Int) {
         val label = clock.format(java.util.Date())
-        val pct = batteryPct
-        val pillW = if (pct >= 0) 104f else 64f
+        text.textSize = 14f; text.color = Color.WHITE; text.textAlign = Paint.Align.CENTER
+        val pillW = text.measureText(label) + 24f
         val r = RectF(w / 2f - pillW / 2, 14f, w / 2f + pillW / 2, 34f)
+        paint.style = Paint.Style.FILL
         paint.color = Color.argb(215, 0x1F, 0x23, 0x28); c.drawRoundRect(r, 10f, 10f, paint)
-        text.color = Color.WHITE; text.textSize = 14f; text.textAlign = Paint.Align.LEFT
-        c.drawText(label, r.left + 10f, r.bottom - 5f, text)
-        if (pct >= 0) {
-            val bx = r.right - 44f; val by = r.top + 6f
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.2f; paint.color = Color.WHITE
-            c.drawRoundRect(RectF(bx, by, bx + 18f, by + 9f), 2f, 2f, paint)
-            paint.style = Paint.Style.FILL
-            c.drawRect(bx + 18f, by + 3f, bx + 20f, by + 6f, paint)
-            paint.color = if (pct <= 15) Color.rgb(0xE2, 0x4B, 0x4A) else Color.rgb(0x97, 0xC4, 0x59)
-            c.drawRect(bx + 2f, by + 2f, bx + 2f + 14f * pct / 100f, by + 7f, paint)
-            text.textSize = 11f; text.color = Color.rgb(0xE6, 0xE6, 0xE6)
-            c.drawText("$pct", bx + 24f, r.bottom - 6f, text)
-        }
-        text.textAlign = Paint.Align.CENTER
+        c.drawText(label, r.centerX(), r.bottom - 5f, text)
     }
 
     /** Floating dock at the bottom of the dome; the selected icon is lit while it is open. */

@@ -118,7 +118,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 DockMode.OFF -> "Off: pressing the joystick opens Maps"
             }, Icons.Rounded.Dock, listOf("Always", "On press", "Off"), o.dock.ordinal) { i -> set { it.copy(dock = DockMode.entries[i]) } }
             AaDivider()
-            AaListRow(Icons.Rounded.AccessTime, "Clock and battery", "Top of the dome, drawn by OpenDash",
+            AaListRow(Icons.Rounded.AccessTime, "Clock", "Small clock at the top of the dome, drawn by OpenDash",
                 onClick = { set { it.copy(ownStatusStrip = !it.ownStatusStrip) } }) {
                 Switch(o.ownStatusStrip, { v -> set { it.copy(ownStatusStrip = v) } })
             }
