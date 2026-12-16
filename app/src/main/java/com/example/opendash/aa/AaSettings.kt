@@ -117,7 +117,7 @@ object AaSettings {
     fun setWorkingCompat(level: Int) { prefs?.edit()?.putInt("compat_level", level)?.apply() }
 
     /** How Android Auto was last reached with video: "server" or "self". */
-    fun workingMethod(): String = prefs?.getString("connect_method", "server") ?: "server"
+    fun workingMethod(): String = prefs?.getString("connect_method", "self") ?: "self"
     fun setWorkingMethod(m: String) { prefs?.edit()?.putString("connect_method", m)?.apply() }
 
     fun setMode(m: StreamMode) {

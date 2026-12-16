@@ -108,7 +108,7 @@ class AaController(
         DebugLog.i(TAG) { "Android Auto mode: ${geometry.mode}, insets ${geometry.contentInsets}, dpi ${geometry.dpi}" }
         pipeline.start()
         note("Android Auto ${AaHeadUnitServer.androidAutoVersion(app) ?: "not installed"}" +
-            if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery restricted (Android may freeze it)" else ", battery unrestricted")
+            if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery optimized" else ", battery unrestricted")
         worker = Thread(::loop, "aa-session").apply { isDaemon = true; start() }
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
         timers.scheduleWithFixedDelay(::refreshBattery, 0, 30, TimeUnit.SECONDS)
@@ -243,8 +243,6 @@ class AaController(
                 // switch to self mode; otherwise wake Android Auto by opening its screen (REau).
                 silentServer++
                 _state.value = State(Status.WAITING, "server silent")
-                if (AaHeadUnitServer.isBatteryRestricted(app))
-                    note("Android Auto's battery use is restricted, so Android freezes it. Set it to Unrestricted (Dash → Fix)")
                 if (!useSelf && options.connection == "auto") {
                     note("Head unit server didn't answer: switching to self mode")
                     useSelf = true

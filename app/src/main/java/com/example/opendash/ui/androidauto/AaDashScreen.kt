@@ -97,17 +97,19 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 Line("Head unit server", if (hus) "Running" else if (needsServer()) "Off" else "Off (self mode used)", if (hus) AaOk else null)
                 Line("Android Auto", aaText(hus, aaState), if (aaState?.status == AaController.Status.RUNNING) AaOk else null)
                 ui.lastButton?.let { Line("Joystick", it, null) }
+                // Only after the server went silent, and only as a tip: on many phones Android Auto
+                // is a core app with no battery setting.
                 val restricted = androidx.compose.runtime.remember(aaState, hus) {
-                    com.example.opendash.aa.AaHeadUnitServer.isBatteryRestricted(context)
+                    aaState?.message == "server silent" && com.example.opendash.aa.AaHeadUnitServer.isBatteryRestricted(context)
                 }
                 if (restricted) {
-                    Text("Android Auto's battery use is restricted, so Android freezes it and it stops answering OpenDash. Set it to Unrestricted.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    Text("Tip: Android may be pausing Android Auto. If its app info has a Battery option, set it to Unrestricted (some phones don't show one for Android Auto).",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp))
                     FilledTonalButton(onClick = {
                         com.example.opendash.aa.AaHeadUnitServer.openAndroidAutoAppInfo(context)
                         android.widget.Toast.makeText(context, "Battery → Unrestricted", android.widget.Toast.LENGTH_LONG).show()
-                    }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Fix: Android Auto battery → Unrestricted") }
+                    }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Open Android Auto app info") }
                 }
                 if (hus && aaState?.status == AaController.Status.WAITING) Text(
                     if (aaState?.message == "server silent") AA_SILENT_HINT else AA_BUSY_HINT,

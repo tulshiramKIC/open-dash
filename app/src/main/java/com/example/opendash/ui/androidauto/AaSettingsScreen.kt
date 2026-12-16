@@ -78,7 +78,7 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
             AaChoice("Connect to Android Auto", when (o.connection) {
                 "self" -> "Self mode: Android Auto connects to OpenDash. No developer settings needed"
                 "server" -> "Head unit server: needs Android Auto's developer mode and its server started"
-                else -> "Automatic: head unit server if it answers, otherwise self mode"
+                else -> "Automatic: self mode first, head unit server if that fails"
             }, Icons.Rounded.Lan, listOf("Automatic", "Self mode", "Server"), methods.indexOf(o.connection).coerceAtLeast(0)) { i ->
                 set { it.copy(connection = methods[i]) }; vm.restartAndroidAuto()
             }
