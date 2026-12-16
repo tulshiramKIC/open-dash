@@ -81,7 +81,7 @@ internal fun dashText(stage: ConnStage, error: String?): String = when (stage) {
 }
 
 /** The head unit server is required only when the rider forces that connection method. */
-internal fun needsServer(): Boolean = com.example.opendash.aa.AaSettings.options.value.connection == "server"
+internal fun needsServer(): Boolean = com.example.opendash.aa.AaSettings.options.value.connection != "self"
 
 internal fun aaText(husRunning: Boolean, s: AaController.State?): String = when (s?.status) {
     AaController.Status.RUNNING -> "Connected"

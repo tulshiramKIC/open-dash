@@ -76,9 +76,9 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
         AaCard {
             val methods = listOf("auto", "self", "server")
             AaChoice("Connect to Android Auto", when (o.connection) {
-                "self" -> "Self mode: Android Auto connects to OpenDash. No developer settings needed"
+                "self" -> "Self mode: Android Auto connects to OpenDash (Android Auto 17.3 and older only)"
                 "server" -> "Head unit server: needs Android Auto's developer mode and its server started"
-                else -> "Automatic: self mode first, head unit server if that fails"
+                else -> "Automatic: head unit server on Android Auto 17.4+ (wakes Android Auto first), self mode on older"
             }, Icons.Rounded.Lan, listOf("Automatic", "Self mode", "Server"), methods.indexOf(o.connection).coerceAtLeast(0)) { i ->
                 set { it.copy(connection = methods[i]) }; vm.restartAndroidAuto()
             }

@@ -138,9 +138,38 @@ class AaController(
     /** Self mode's listening socket, open while the loop needs it. */
     @Volatile private var selfServer: java.net.ServerSocket? = null
 
-    private fun serverReachable(): Boolean = runCatching {
-        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", options.husPort), 400) }; true
-    }.getOrDefault(false)
+    /** Android Auto 17.4+ only answers through its head unit server; older ones take self mode. */
+    private fun callInEra(): Boolean {
+        val v = AaHeadUnitServer.androidAutoVersion(app) ?: return false
+        val p = v.split('.', '-')
+        val major = p.getOrNull(0)?.toIntOrNull() ?: return false
+        val minor = p.getOrNull(1)?.toIntOrNull() ?: 0
+        return major < 17 || (major == 17 && minor < 4)
+    }
+
+    /**
+     * Wakes Android Auto the way REau does: Android pauses a battery-optimized Android Auto and
+     * its head unit server then takes connections without answering; opening Android Auto's own
+     * settings screen brings it back. OpenDash then tries to return to the front.
+     */
+    private fun wakeAndroidAuto() {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        main.post {
+            val host = AaSelfMode.host
+            AaHeadUnitServer.openAndroidAutoSettings(host ?: app)
+        }
+        note("Opened Android Auto's settings to wake it")
+        main.postDelayed({
+            val host = AaSelfMode.host ?: return@postDelayed
+            runCatching {
+                app.getSystemService(android.app.ActivityManager::class.java)?.moveTaskToFront(host.taskId, 0)
+            }
+        }, 2_500)
+        try { Thread.sleep(1_500) } catch (_: InterruptedException) {}
+    }
+
+    /** The head unit server is listening (checked without connecting to it). */
+    private fun serverReachable(): Boolean = AaHeadUnitServer.isListening(options.husPort)
 
     private fun loop() {
         var backoff = 2_000L
@@ -154,8 +183,9 @@ class AaController(
         var useSelf = when (options.connection) {
             "self" -> true
             "server" -> false
-            else -> AaSettings.workingMethod() == "self"
+            else -> callInEra()
         }
+        var woken = false
         // The decoder needs the compositor's surface, made on the GL thread at start.
         try {
             var waited = 0
@@ -164,9 +194,14 @@ class AaController(
         if (!pipeline.ready) DebugLog.w(TAG) { "video pipeline not ready after 5 s" }
         while (running) {
             _state.value = State(Status.CONNECTING)
-            if (options.connection == "auto" && !useSelf && !serverReachable()) {
+            if (options.connection == "auto" && !useSelf && !serverReachable() && callInEra()) {
                 note("Head unit server is off: using self mode (Android Auto calls OpenDash)")
                 useSelf = true
+            }
+            // Through the head unit server: wake Android Auto before the first dial and after a silent one.
+            if (!useSelf && serverReachable() && (!woken || silentServer > 0)) {
+                wakeAndroidAuto()
+                woken = true
             }
             geometry = if (level >= 2) AaLayout.classic(options.leftSeat) else options.geometry()
             var started = false
@@ -198,6 +233,7 @@ class AaController(
                         note("Android Auto didn't connect in 20 s. Keep OpenDash open in front; is Android Auto set up on this phone?")
                         _state.value = State(Status.WAITING, "no call-in")
                         if (options.connection == "auto" && serverReachable()) { useSelf = false; note("Trying the head unit server instead") }
+                        else if (!callInEra()) note("Android Auto ${AaHeadUnitServer.androidAutoVersion(app)} only connects through its head unit server: start it in Android Auto's developer settings")
                     }
                 } catch (e: Exception) {
                     note("Self mode failed: ${e.message ?: e.javaClass.simpleName}")
@@ -245,14 +281,13 @@ class AaController(
                 // switch to self mode; otherwise wake Android Auto by opening its screen (REau).
                 silentServer++
                 _state.value = State(Status.WAITING, "server silent")
-                if (!useSelf && options.connection == "auto") {
+                if (!useSelf && options.connection == "auto" && callInEra()) {
                     note("Head unit server didn't answer: switching to self mode")
                     useSelf = true
                     backoff = 2_000L
                 } else if (silentServer <= 2) {
-                    runCatching { android.os.Handler(android.os.Looper.getMainLooper()).post { AaHeadUnitServer.openAndroidAutoSettings(app) } }
-                    note("Opened Android Auto to wake it, trying again in 4 s")
-                    backoff = 4_000L
+                    note("Android Auto didn't answer: waking it and trying again")
+                    backoff = 2_000L
                 } else {
                     note("Still silent: in Android Auto, ⋮ → Stop head unit server, then Start it again.")
                     backoff = 10_000L
