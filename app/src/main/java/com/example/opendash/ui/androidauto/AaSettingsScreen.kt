@@ -90,12 +90,13 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 set { it.copy(dpi = dpis[i]) }; vm.restartAndroidAuto()   // a new size needs a new session
             }
             AaDivider()
-            val shapes = listOf(AaSafeShape.WIDE, AaSafeShape.TALL, AaSafeShape.MAP)
+            val shapes = listOf(AaSafeShape.WIDE, AaSafeShape.TALL, AaSafeShape.MAP, AaSafeShape.AUTO)
             AaChoice("Shape", when (o.shape) {
                 AaSafeShape.WIDE -> "Wide: wider cards, side bar can get cramped"
-                AaSafeShape.MAP -> "Map: side bar and Maps' turn card off the dash, OpenDash draws the turn"
+                AaSafeShape.MAP -> "Map: Maps' turn card off the dash, OpenDash draws the turn"
+                AaSafeShape.AUTO -> "Auto: Android Auto's beta layout fits itself to the whole dome"
                 else -> "Tall: whole side bar fits, cards a bit narrower"
-            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map"), shapes.indexOf(o.shape).coerceAtLeast(1)) { i ->
+            }, Icons.Rounded.CropSquare, listOf("Wide", "Tall", "Map", "Auto"), shapes.indexOf(o.shape).coerceAtLeast(1)) { i ->
                 set { it.copy(shape = shapes[i], safeTop = 0) }; vm.restartAndroidAuto()
             }
             AaDivider()

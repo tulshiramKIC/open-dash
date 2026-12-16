@@ -24,7 +24,8 @@ enum class AaLayoutMode { DOME, CLASSIC }
 /** WIDE = biggest safe area (Android Auto likely keeps a side rail).
  *  SQUARE = narrower, taller safe area (to try for a bottom dock). */
 /** TALL: starts high in the dome, narrower but ~30% taller, so Android Auto's side bar has room for all its icons. */
-enum class AaSafeShape { WIDE, SQUARE, TALL, MAP }
+/** AUTO: no safe area at all; the redesign (18.3 beta) lays itself out on the whole dome-shaped screen. */
+enum class AaSafeShape { WIDE, SQUARE, TALL, MAP, AUTO }
 
 /** The dash's visible circle inside its 526x300 video frame (WayFindR's measurement, fw 11.63). */
 data class DashDome(
@@ -139,7 +140,7 @@ object AaLayout {
         topY: Int = when (shape) {
             AaSafeShape.WIDE -> DEFAULT_TOP_WIDE
             AaSafeShape.SQUARE -> DEFAULT_TOP_SQUARE
-            AaSafeShape.TALL, AaSafeShape.MAP -> DEFAULT_TOP_TALL
+            AaSafeShape.TALL, AaSafeShape.MAP, AaSafeShape.AUTO -> DEFAULT_TOP_TALL
         },
         reserveBottom: Int = 0,
         dome: DashDome = DashDome(),
@@ -198,6 +199,12 @@ object AaLayout {
             safeDash = null,
         )
     }
+
+    /**
+     * AUTO shape: the dash's own 526:300 screen (800x456, like the full-dome layout) with no content insets, so
+     * Android Auto's adaptive layout decides where its bar and cards go. Some may touch the dome's curved corners.
+     */
+    fun adaptive(dpi: Int): AaGeometry = dome(dpi).copy(contentInsets = AaInsets(0, 0, 0, 0), safeDash = null)
 
     /** Left strip (side bar) hidden by the MAP shape, in Android Auto px; the top strip follows from the aspect. */
     const val MAP_CROP_X = 150
