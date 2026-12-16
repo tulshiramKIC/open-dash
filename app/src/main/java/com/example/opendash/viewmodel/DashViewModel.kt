@@ -1285,6 +1285,10 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
         if (c.options.keepJoystickAlive) session.idleGlyph = 9   // "continue" arrow
         framesSent.set(0)
         // No OpenDash now-playing / call cards: Android Auto shows its own.
+        // The encoder sent its SPS/PPS when it started (for the phone preview), before this dash was connected:
+        // hand them over first, or every IDR reaches the dash without them and it never starts decoding
+        // ("waiting for the phone" on the virtual dash).
+        c.codecConfig()?.let { onEncoded(it, false) }
         aaSink = onEncoded
         c.requestKeyFrame()   // the dash starts on an IDR
     }
@@ -1304,6 +1308,8 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { old?.stop(waitForBye = true) }   // bye to Android Auto before dialling again
             ensureAndroidAuto(warm = old != null)
             aaSink = sink
+            // New encoder: its SPS/PPS to a connected dash first (it may have sent them before the sink was set).
+            if (sink != null) aa?.codecConfig()?.let { sink(it, false) }
             aa?.requestKeyFrame()
         }
     }

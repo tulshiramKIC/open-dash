@@ -166,6 +166,9 @@ class AaController(
 
     fun requestKeyFrame() = pipeline.requestKeyFrame()
 
+    /** SPS/PPS of the running encoder (null before it produced any). */
+    fun codecConfig(): ByteArray? = pipeline.codecConfig
+
     /** Saves Android Auto's latest full frame, to measure where an app draws its buttons. */
     fun captureFrame(done: (File?) -> Unit) {
         val dir = app.getExternalFilesDir("aa") ?: app.filesDir

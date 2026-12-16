@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -82,7 +84,9 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 .padding(start = 18.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         ) {
             Text(
-                when { dashOn -> "Turn off"; dashBusy -> "Connecting"; else -> "Turn on" },
+                // The state, not the action: "Streaming" while the dash shows Android Auto. The red ✕ beside it
+                // is the off switch.
+                when { dashOn -> "Streaming"; dashBusy -> "Connecting"; else -> "Turn on" },
                 color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                 fontFamily = com.example.opendash.ui.theme.AppFont,
             )
@@ -118,12 +122,32 @@ internal fun AaDashScreen(vm: DashViewModel) {
         }
 
         Spacer(Modifier.height(16.dp))
-        AaCard {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Line("Dash", dashText(ui.stage, ui.errorMessage), if (dashOn) AaOk else if (dashBusy) AaBusy else null)
-                Line("Head unit server", if (hus) "Running" else if (needsServer()) "Off" else "Off (self mode used)", if (hus) AaOk else null)
-                Line("Android Auto", aaText(hus, aaState), if (aaState?.status == AaController.Status.RUNNING) AaOk else null)
-                ui.lastButton?.let { Line("Joystick", it, null) }
+        // Three status tiles: what is connected at a glance.
+        val aaOn = aaState?.status == AaController.Status.RUNNING
+        val aaBusy = aaState?.status == AaController.Status.CONNECTING || aaState?.status == AaController.Status.STARTING
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            StatusTile(Icons.Rounded.TwoWheeler, "Dash",
+                when { dashOn -> "Streaming"; dashBusy -> "Connecting"; ui.stage == ConnStage.ERROR -> "Not found"; else -> "Off" },
+                when { dashOn -> TileState.OK; dashBusy -> TileState.BUSY; else -> TileState.OFF }, Modifier.weight(1f))
+            StatusTile(Icons.Rounded.Dns, "Server",
+                if (hus) "Running" else "Off",
+                if (hus) TileState.OK else TileState.OFF, Modifier.weight(1f))
+            StatusTile(Icons.Rounded.PhoneAndroid, "Android Auto",
+                if (aaOn) "Connected" else aaText(hus, aaState),
+                when { aaOn -> TileState.OK; aaBusy -> TileState.BUSY; else -> TileState.OFF }, Modifier.weight(1f))
+        }
+        // The dash's error in full (the tile only says "Not found"), on one quiet line.
+        if (!dashOn && !dashBusy) ui.errorMessage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp))
+        }
+        // Tips and actions only when there is something to do.
+        val needHelp = (hus && aaState?.status == AaController.Status.WAITING) || (!hus && needsServer()) || ui.lastButton != null
+        if (needHelp) {
+            Spacer(Modifier.height(10.dp))
+            AaCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    ui.lastButton?.let { Line("Joystick", it, null) }
                 // Only after the server went silent, and only as a tip: on many phones Android Auto
                 // is a core app with no battery setting.
                 val restricted = androidx.compose.runtime.remember(aaState, hus) {
@@ -145,6 +169,7 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 if (!hus && needsServer()) FilledTonalButton(onClick = { startHeadUnitServer(context) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Icon(Icons.Rounded.PhoneAndroid, null); Spacer(Modifier.width(8.dp)); Text("Start head unit server")
+                }
                 }
             }
         }
@@ -280,5 +305,29 @@ private fun AaConnecting(modifier: Modifier, onRetry: () -> Unit) {
                 modifier = Modifier.padding(top = 10.dp).clip(CircleShape).background(com.example.opendash.ui.theme.Lime)
                     .clickable { round++; onRetry() }.padding(horizontal = 18.dp, vertical = 8.dp))
         }
+    }
+}
+
+private enum class TileState { OK, BUSY, OFF }
+
+/** One status tile: icon in a state-coloured circle, the name, and a short state. */
+@Composable
+private fun StatusTile(icon: androidx.compose.ui.graphics.vector.ImageVector, name: String, state: String,
+                       st: TileState, modifier: Modifier) {
+    val tint = when (st) { TileState.OK -> AaOk; TileState.BUSY -> AaBusy; TileState.OFF -> Color(0xFF6B7178) }
+    Column(
+        modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center,
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(tint.copy(alpha = 0.18f))) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, softWrap = false)
+        Text(state, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2, lineHeight = 18.sp)
     }
 }

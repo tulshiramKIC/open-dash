@@ -185,6 +185,10 @@ class AaVideoPipeline(
     private var lastOverlayKey = ""
     private var lastRenderAt = 0L
 
+    /** The encoder's last SPS/PPS (Annex-B), for a dash that connects after the encoder started. */
+    @Volatile var codecConfig: ByteArray? = null
+        private set
+
     fun requestKeyFrame() {
         forceRender = true   // an IDR needs a frame to go out
         runCatching { encoder?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
@@ -312,6 +316,8 @@ class AaVideoPipeline(
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            // SPS/PPS with every keyframe: the dash can join (or rejoin after a drop) at any IDR.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
         }
         val codec = hardwareEncoder()?.let { MediaCodec.createByCodecName(it) } ?: MediaCodec.createEncoderByType(MIME)
         codec.setCallback(object : MediaCodec.Callback() {
@@ -323,6 +329,9 @@ class AaVideoPipeline(
                         if (buf != null) {
                             buf.position(info.offset); buf.limit(info.offset + info.size)
                             val bytes = ByteArray(info.size).also { buf.get(it) }
+                            // Kept: the encoder sends its SPS/PPS once, at start (for the phone preview, long
+                            // before the dash connects); a dash joining later is given them first (codecConfig).
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) codecConfig = bytes
                             onEncoded(bytes, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
                         }
                     }
