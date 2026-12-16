@@ -32,6 +32,8 @@ class AaController(
     private val onEncoded: (ByteArray, Boolean) -> Unit,
     /** Day/night for Android Auto's theme. */
     private val night: () -> Boolean,
+    /** The bike's speed in m/s from the phone's GPS (null when unknown): Android Auto's vehicle speed. */
+    private val speedMps: () -> Float? = { null },
 ) {
     enum class Status { STARTING, WAITING, CONNECTING, RUNNING, STOPPED }
     data class State(val status: Status, val message: String = "")
@@ -48,6 +50,8 @@ class AaController(
     companion object {
         /** When Android Auto was last woken (elapsedRealtime), shared by every controller. */
         @Volatile private var lastWakeAt = 0L
+        /** No answer to the version request in this long: the server is stuck or Android Auto is frozen. */
+        const val NO_ANSWER_S = 12L
         /** Lifts the 2-minute wake limit for one wake (a settings restart is not the redirect loop). */
         fun allowWake() { lastWakeAt = 0L }
         private const val TAG = "AaController"
@@ -113,6 +117,31 @@ class AaController(
             if (AaHeadUnitServer.isBatteryRestricted(app)) ", battery optimized" else ", battery unrestricted")
         worker = Thread(::loop, "aa-session").apply { isDaemon = true; start() }
         timers.scheduleWithFixedDelay({ runCatching { session?.updateNight(night()) } }, 30, 30, TimeUnit.SECONDS)
+        // Vehicle speed once a second, like a car's speed sensor: Maps' speed-based zoom and driving behaviour.
+        timers.scheduleWithFixedDelay({ runCatching { speedMps()?.let { session?.updateSpeed(it) } } }, 1, 1, TimeUnit.SECONDS)
+    }
+
+    private val kickLock = Object()
+    @Volatile private var kicked = false
+
+    /**
+     * Sleeps [ms] between attempts, but wakes early when [kick] is called (OpenDash came back to the front, or
+     * Retry was tapped). False when the controller is stopping.
+     */
+    private fun napOrKick(ms: Long): Boolean {
+        try {
+            synchronized(kickLock) {
+                if (!kicked) kickLock.wait(ms)
+                kicked = false
+            }
+        } catch (_: InterruptedException) { return false }
+        return running
+    }
+
+    /** Try again now instead of waiting out the back-off (only does anything while not connected). */
+    fun kick() {
+        if (_state.value.status == Status.RUNNING) return
+        synchronized(kickLock) { kicked = true; kickLock.notifyAll() }
     }
 
     /** Set before [start] when this replaces a session that was just running (settings change). */
@@ -165,7 +194,7 @@ class AaController(
         // At most once every 2 minutes (across restarts): opening Android Auto sends OpenDash to
         // the background, and repeating it bounced the rider between the two apps.
         val now = android.os.SystemClock.elapsedRealtime()
-        if (lastWakeAt != 0L && now - lastWakeAt < 120_000) return
+        if (lastWakeAt != 0L && now - lastWakeAt < 60_000) return
         lastWakeAt = now
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         main.post {
@@ -220,7 +249,14 @@ class AaController(
             // Through the head unit server: wake Android Auto before the first dial and after a silent one.
             // After a settings restart the goodbye frees the server, so a slow answer gets two more tries before
             // Android Auto's screen is opened (that's the jump to Android Auto riders saw on every settings change).
-            val silentLimit = 3
+            // Server not listening (stopped, or Android Auto restarting it): check every 2 s with the cheap bind
+            // test instead of dialling and backing off, and dial the moment it is back.
+            if (!useSelf && !serverReachable()) {
+                _state.value = State(Status.WAITING, "server off")
+                if (!napOrKick(2_000L)) break
+                continue
+            }
+            val silentLimit = 2   // one quiet retry (a previous session may still be closing), then wake
             if (!useSelf && serverReachable() && (!woken || silentServer >= silentLimit)) {
                 wakeAndroidAuto()
                 woken = true
@@ -272,16 +308,24 @@ class AaController(
             }
 
             session = s
-            // Android Auto's first answer can take 6-9 s. No answer in 20 s: the server is stuck.
-            // Answered but no video in 20 s: it refused something in our setup.
+            // Android Auto's first answer usually takes 6-9 s, so 12 s leaves room.
+            // Two stages: no answer at all in NO_ANSWER_S → the server is stuck or Android Auto is frozen;
+            // answered but no video by 20 s → it refused something in our setup.
             val watchdog = runCatching {
                 timers.schedule({
                     if (!started && session === s) {
-                        note(if (s.answered) "No video within 20 s, closing"
-                             else "Android Auto didn't answer in 20 s")
-                        s.close()
+                        if (!s.answered) {
+                            note("Android Auto didn't answer in $NO_ANSWER_S s")
+                            s.close()
+                        } else {
+                            runCatching {
+                                timers.schedule({
+                                    if (!started && session === s) { note("No video within 20 s, closing"); s.close() }
+                                }, 20L - NO_ANSWER_S, TimeUnit.SECONDS)
+                            }
+                        }
                     }
-                }, 20, TimeUnit.SECONDS)
+                }, NO_ANSWER_S, TimeUnit.SECONDS)
             }.getOrNull()
             try {
                 pipeline.startDecoder()
@@ -289,7 +333,7 @@ class AaController(
             } catch (e: java.net.ConnectException) {
                 if (running) note("Head unit server not reachable on port ${options.husPort}")
                 if (running) _state.value = State(Status.WAITING, "server off")
-                if (options.connection == "auto") useSelf = true
+                if (options.connection == "auto" && callInEra()) useSelf = true   // self mode only exists up to AA 17.3
             } catch (e: Exception) {
                 if (running) note("Stopped: ${e.message ?: e.javaClass.simpleName}")
                 if (running) _state.value = State(Status.WAITING, e.message ?: "")
@@ -309,8 +353,8 @@ class AaController(
                     note("Head unit server didn't answer: switching to self mode")
                     useSelf = true
                     backoff = 2_000L
-                } else if (silentServer <= 4) {
-                    note(if (silentServer < 3) "Android Auto didn't answer yet: trying again"
+                } else if (silentServer <= 6) {
+                    note(if (silentServer < 2) "Android Auto didn't answer yet: trying again"
                          else "Android Auto didn't answer: waking it and trying again")
                     backoff = 2_000L
                 } else {
@@ -327,7 +371,7 @@ class AaController(
                 }
             }
             if (!running) break
-            try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
+            if (!napOrKick(backoff)) break
             backoff = (backoff * 2).coerceAtMost(10_000L)
         }
         AaSelfMode.close(selfServer); selfServer = null

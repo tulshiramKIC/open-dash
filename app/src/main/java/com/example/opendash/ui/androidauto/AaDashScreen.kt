@@ -110,7 +110,7 @@ internal fun AaDashScreen(vm: DashViewModel) {
                 val live = aaState?.status == AaController.Status.RUNNING
                 if (f != null && live) Image(f.asImageBitmap(), "What the dash shows",
                     Modifier.fillMaxSize().aaTouch(vm), contentScale = ContentScale.FillBounds)
-                else AaConnecting(Modifier.align(Alignment.Center))
+                else AaConnecting(Modifier.align(Alignment.Center), onRetry = { vm.retryAndroidAuto() })
             }
             // The bike's own band under the video (drawn by the dash, not by us): shown so the phone
             // view matches the real dome — the music strip, then the gear/speed pill.
@@ -249,12 +249,13 @@ private fun BikeBand(vm: DashViewModel, speedKmh: Int?, modifier: Modifier) {
  * connected after 25 s does a one-line hint appear under it.
  */
 @Composable
-private fun AaConnecting(modifier: Modifier) {
+private fun AaConnecting(modifier: Modifier, onRetry: () -> Unit) {
     val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "aaConnecting")
     val phase by t.animateFloat(0f, 3f, androidx.compose.animation.core.infiniteRepeatable(
         androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "dots")
     var slow by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(25_000); slow = true }
+    var round by remember { mutableStateOf(0) }   // Retry starts the 25 s wait again
+    LaunchedEffect(round) { slow = false; kotlinx.coroutines.delay(25_000); slow = true }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom,
             modifier = Modifier.height(28.dp)) {
@@ -268,9 +269,14 @@ private fun AaConnecting(modifier: Modifier) {
         }
         Spacer(Modifier.height(12.dp))
         Text("Connecting", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        if (slow) Text("Taking longer than usual: check Android Auto's head unit server is on",
-            color = Color(0xFF9AA3AD), style = MaterialTheme.typography.bodySmall,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.padding(top = 6.dp, start = 40.dp, end = 40.dp))
+        if (slow) {
+            Text("Taking longer than usual: check Android Auto's head unit server is on",
+                color = Color(0xFF9AA3AD), style = MaterialTheme.typography.bodySmall,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(top = 6.dp, start = 40.dp, end = 40.dp))
+            Text("Retry", color = com.example.opendash.ui.theme.Ink, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 10.dp).clip(CircleShape).background(com.example.opendash.ui.theme.Lime)
+                    .clickable { round++; onRetry() }.padding(horizontal = 18.dp, vertical = 8.dp))
+        }
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -107,6 +108,19 @@ internal fun AaSettingsScreen(vm: DashViewModel) {
                 onClick = { set { it.copy(keepJoystickAlive = !it.keepJoystickAlive) } }) {
                 Switch(o.keepJoystickAlive, { v -> set { it.copy(keepJoystickAlive = v) } })
             }
+        }
+
+        // The connection log, out of sight: one row that copies it, for when something drops.
+        val aaLog by vm.androidAutoLog.collectAsState()
+        AaCard {
+            AaListRow(Icons.Rounded.ContentCopy, "Copy connection log",
+                if (aaLog.isEmpty()) "Nothing logged yet" else "Last ${aaLog.size} events, to paste when reporting a drop",
+                onClick = {
+                    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("OpenDash Android Auto log",
+                        (listOf("OpenDash ${com.example.opendash.BuildConfig.VERSION_NAME} Android Auto log") + aaLog).joinToString("\n")))
+                    Toast.makeText(ctx, "Log copied", Toast.LENGTH_SHORT).show()
+                })
         }
 
         AaSectionTitle("Mode")

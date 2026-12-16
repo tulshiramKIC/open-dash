@@ -1205,15 +1205,18 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private fun ensureAndroidAuto(warm: Boolean = false) {
         if (aa != null) return
         if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.ANDROID_AUTO) return
-        val c = com.example.opendash.aa.AaController(getApplication(), { data, key -> aaSink?.invoke(data, key) }) {
+        val c = com.example.opendash.aa.AaController(getApplication(), { data, key -> aaSink?.invoke(data, key) },
+            speedMps = { location.location.value?.takeIf { it.hasSpeed() }?.speed },
+            night = {
             when (com.example.opendash.data.NavSettings.mapMode.value) {
                 1 -> false
                 2 -> true
                 else -> location.location.value.let { com.example.opendash.data.NavSettings.isNight(it?.latitude, it?.longitude) }
             }
-        }
+        })
         c.warmStart = warm
         aa = c
+        location.start()   // the bike's speed for Android Auto (Maps already has GPS on, so little extra cost)
         aaStateJob = viewModelScope.launch {
             launch { c.state.collect { _aaState.value = it } }
             launch { c.preview.collect { if (it != null) _previewFrame.value = it } }
@@ -1225,6 +1228,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     private fun stopAndroidAuto() {
         aaStateJob?.cancel(); aaStateJob = null
         aa?.stop(); aa = null; _aaState.value = null
+        if (com.example.opendash.aa.AaSettings.mode.value != com.example.opendash.aa.StreamMode.LEGACY) location.stop()
         aaSink = null
         if (session.state.value != DashState.STREAMING) _previewFrame.value = null
     }
@@ -1232,6 +1236,7 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
     /** Android Auto mode UI visible: run Android Auto for the preview. */
     fun startAndroidAutoPreview() {
         aaStopJob?.cancel(); aaStopJob = null
+        aa?.kick()   // back in OpenDash: if Android Auto isn't connected, try again now
         aaPreviewWanted = true
         ensureAndroidAuto()
     }
@@ -1283,6 +1288,12 @@ class DashViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Touch from the Android Auto preview, in dash pixels (526x300): 0 down, 1 up, 2 move. */
     fun touchAndroidAuto(action: Int, x: Float, y: Float) { aa?.touchDash(action, x, y) }
+
+    /** Retry button on the slow "Connecting" screen: a fresh session, like reopening the app. */
+    fun retryAndroidAuto() {
+        com.example.opendash.aa.AaController.allowWake()
+        restartAndroidAuto()
+    }
 
     /** Saves Android Auto's latest full frame (Settings → Android Auto → Save frame). */
     fun captureAndroidAutoFrame(done: (String?) -> Unit) {

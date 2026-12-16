@@ -7,6 +7,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,7 +95,7 @@ internal fun AaHomeScreen(vm: DashViewModel, onOpen: (AaTab) -> Unit, garageView
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 190.dp, bottom = 21.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 190.dp, bottom = 14.dp),   // same bottom as Connect dash
             ) {
                 AaPill(
                     label = aaText(hus, aaState),
@@ -149,10 +152,13 @@ private fun AaPill(label: String, dot: Color, onClick: (() -> Unit)?, modifier: 
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.85f))
             .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .height(48.dp)
+            .padding(horizontal = 16.dp),
     ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
-        Spacer(Modifier.width(6.dp))
-        Text("Android Auto · $label", color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFamily = AppFont)
+        // Android Auto as an icon (generic car glyph, not Google's logo) + one-line status; no dot.
+        Icon(androidx.compose.material.icons.Icons.Rounded.DirectionsCar, "Android Auto", tint = Ink,
+            modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFont, maxLines = 1)
     }
 }
